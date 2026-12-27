@@ -1,0 +1,14 @@
+# Old visual experiments are not part of this edition.
+art/*.png
+!art/window.png
+art/window-seat.ico
+art/*.md
+# No live local profiles or diagnostic outputs belong in source control.
+*.db
+*.db-*
+*.log
+*.lock
+# The Windows installer supplies these files. Keep the verified catalog in Git.
+pack/*.gif
+# Keep machine-specific QA notes and release logs local.
+验收记录*.md

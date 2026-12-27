@@ -1,7 +1,12 @@
+param([switch]$Legacy)
 $ErrorActionPreference = "Stop"
+if (-not $Legacy) {
+    & "$PSScriptRoot\windowseat\build.ps1"
+    return
+}
 Set-Location -LiteralPath $PSScriptRoot
 
-& ".\build_exe.ps1"
+& ".\build_exe.ps1" -Legacy
 if ($LASTEXITCODE -ne 0) { throw "Application build failed." }
 
 $candidates = @(
@@ -24,4 +29,4 @@ if (-not $iscc) {
 if ($LASTEXITCODE -ne 0) { throw "Installer build failed." }
 
 Write-Host ""
-Write-Host "Release complete: release\BiDuan_Setup_0.4.2.exe"
+Write-Host "Release complete: release\BiDuan_Setup_0.5.0.exe"

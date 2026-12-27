@@ -7,6 +7,13 @@ import json
 import math
 import os
 import random
+import threading
+import time
+import webbrowser
+from collections import deque
+from functools import lru_cache
+import companion
+import stage
 from queue import Empty, Queue
 import sys
 import uuid
@@ -22,11 +29,11 @@ import pystray
 
 APP_NAME = "彼端"
 APP_FULL_NAME = "彼端桌宠"
-APP_VERSION = "0.4.2"
+APP_VERSION = "0.5.0"
 APP_USER_MODEL_ID = "BiDuan.CoupleDesktopPet"
 APP_MUTEX_NAME = "Local\\BiDuanCoupleDesktopPet"
 TRANSPARENT_COLOR = "#ff00ff"
-SYNC_INTERVAL_MS = 8_000
+SYNC_INTERVAL_MS = 1000
 SYNC_FILE_PREFIX = "biduan_sync_"
 ANIMATION_TICK_MS = 30
 ANIMATION_INTERVAL_OPTIONS = {
@@ -90,7 +97,7 @@ REMOTE_REACTIONS = {
 }
 
 DEFAULT_STATE = {
-    "app": {"onboarding_complete": False},
+    "app": {"onboarding_complete": False, "check_updates": True},
     "me": {"name": "我", "status": "甜蜜", "custom_status": ""},
     "partner": {"name": "TA", "status": "工作", "custom_status": ""},
     "pet": {
@@ -101,6 +108,9 @@ DEFAULT_STATE = {
         "always_on_top": True,
         "animation_interval_seconds": 60,
         "status_source": "partner",
+        "character": "小福猩",
+        "roam": False,
+        "throw": True,
         "appearance": {"mode": "animated"},
     },
     "couple": {
@@ -308,6 +318,7 @@ def animation_file(relative_path: str) -> Path:
     return ANIMATION_ASSETS_DIR / relative_path
 
 
+@lru_cache(maxsize=4)
 def load_gif_clip(path: Path, name: str = "", size: int = 228) -> AnimationClip:
     frames: list[Image.Image] = []
     durations: list[int] = []
@@ -347,6 +358,8 @@ class StateStore:
             return copy.deepcopy(DEFAULT_STATE)
         try:
             saved = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(saved.get("pet"),dict):
+                saved["pet"].setdefault("character","原版 GIF")
             return deep_merge(DEFAULT_STATE, saved)
         except (OSError, json.JSONDecodeError):
             backup = self.path.with_suffix(".broken.json")
@@ -504,11 +517,13 @@ class StateStore:
             return result
 
         profile = packet.get("profile", {})
+        if not isinstance(profile, dict) or not all(isinstance(packet.get(k, []), list) for k in ("notes", "interactions")):
+            raise ValueError("同步文件格式异常。")
         partner = self.data["partner"]
         previous_profile = (partner.get("name"), partner.get("status"), partner.get("custom_status", ""))
         partner["name"] = str(profile.get("name") or partner["name"])[:30]
         incoming_status = profile.get("status")
-        if incoming_status in STATUSES:
+        if isinstance(incoming_status, str) and incoming_status in STATUSES:
             partner["status"] = incoming_status
         partner["custom_status"] = str(profile.get("custom_status", ""))[:80]
         result["status_changed"] = previous_profile != (
@@ -572,6 +587,7 @@ class StateStore:
                 care["last_tick"] = now_iso()
             result["interactions"] += 1
             result["latest_message"] = message
+            result["action"] = action
 
         self.data["notes"] = self.data.get("notes", [])[-200:]
         self.data["interactions"] = self.data.get("interactions", [])[-100:]
@@ -586,51 +602,85 @@ class StateStore:
         self.save()
 
     def sync_folder_once(self) -> dict:
-        result = {
-            "notes": 0,
-            "interactions": 0,
-            "status_changed": False,
-            "latest_message": "",
-            "error": "",
-        }
         sync = self.data["sync"]
-        folder_value = str(sync.get("folder", "")).strip()
-        if not sync.get("enabled") or not folder_value:
-            return result
+        if not sync["enabled"] or not sync["folder"]:
+            return dict(
+                notes=0,
+                interactions=0,
+                status_changed=False,
+                latest_message="",
+                error="",
+            )
+        packets, error = exchange(Path(sync["folder"]), self.make_sync_packet(), {})
+        return self.apply_exchange(packets, error)
 
-        folder = Path(folder_value)
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-            own_file = folder / f"{SYNC_FILE_PREFIX}{self.device_id}.json"
-            write_json_atomic(own_file, self.make_sync_packet())
-
-            candidates = []
-            for path in folder.glob(f"{SYNC_FILE_PREFIX}*.json"):
-                if path == own_file:
-                    continue
-                try:
-                    candidates.append((path.stat().st_mtime_ns, path))
-                except OSError:
-                    continue
-            for _, path in sorted(candidates)[-8:]:
-                packet = json.loads(path.read_text(encoding="utf-8"))
+    def apply_exchange(self, packets, error):
+        sync = self.data["sync"]
+        result = dict(
+            notes=0,
+            interactions=0,
+            status_changed=False,
+            latest_message="",
+            error=error,
+        )
+        for packet in packets:
+            try:
                 imported = self.import_sync_packet(packet)
-                result["notes"] += imported["notes"]
-                result["interactions"] += imported["interactions"]
-                result["status_changed"] = result["status_changed"] or imported["status_changed"]
-                if imported["latest_message"]:
-                    result["latest_message"] = imported["latest_message"]
-                if imported["partner_exported_at"]:
-                    sync["last_partner_exported_at"] = imported["partner_exported_at"]
-
+            except (ValueError, TypeError) as exc:
+                result["error"] = str(exc)
+                continue
+            for field in ("notes", "interactions"):
+                result[field] += imported[field]
+            result["status_changed"] |= imported["status_changed"]
+            if imported["latest_message"]:
+                result["latest_message"] = imported["latest_message"]
+                result["action"] = imported.get("action")
+            if imported["partner_exported_at"]:
+                sync["last_partner_exported_at"] = imported["partner_exported_at"]
+        sync["last_error"] = result["error"]
+        if not sync["last_error"]:
             sync["last_sync_at"] = now_iso()
-            sync["last_error"] = ""
-            self.save()
-        except (OSError, json.JSONDecodeError, ValueError) as exc:
-            result["error"] = str(exc)
-            sync["last_error"] = str(exc)
-            self.save()
+        self.save()
         return result
+
+
+def exchange(folder, outgoing, seen):
+    """Only the worker touches the shared drive. The UI merges incoming events."""
+    packets = []
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        own = folder / f"{SYNC_FILE_PREFIX}{outgoing['sender_id']}.json"
+        body = {k: v for k, v in outgoing.items() if k != "exported_at"}
+        if seen.get(own) != body or not own.is_file():
+            write_json_atomic(own, outgoing)
+            seen[own] = body
+        files = []
+        for path in folder.glob(f"{SYNC_FILE_PREFIX}*.json"):
+            if path != own:
+                stat = path.stat()
+                files.append((stat.st_mtime_ns, stat.st_size, path))
+        for modified, size, path in sorted(files)[-8:]:
+            if seen.get(path) == (modified, size):
+                continue
+            if size > 2_000_000:
+                raise ValueError("同步文件过大")
+            packet = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(packet, dict) or packet.get("app") != "BiDuanPet":
+                raise ValueError("无效的同步文件")
+            packets.append(packet)
+            seen[path] = (modified, size)
+        return packets, ""
+    except (OSError, ValueError) as exc:
+        return packets, str(exc)
+
+
+REACTION_SCENES = {
+    "轻轻碰你": "碰一碰",
+    "抱抱": "抱抱",
+    "喂糖": "分享一颗糖",
+    "休息": "一起睡觉",
+}
+CHARACTERS = ("原版 GIF", "小福猩", "小粉猩")
 
 
 class DesktopPetApp:
@@ -647,7 +697,8 @@ class DesktopPetApp:
         pet = self.store.data["pet"]
         self.width = 300
         self.height = 300
-        self.root.geometry(f"{self.width}x{self.height}+{pet.get('x', 80)}+{pet.get('y', 120)}")
+        self.root.geometry(f"{self.width}x{self.height}")
+        self.move(pet.get("x",80),pet.get("y",120))
         self.set_window_attributes()
 
         self.canvas = tk.Canvas(
@@ -661,7 +712,7 @@ class DesktopPetApp:
         self.phase = 0
         self.blink_countdown = random.randint(35, 70)
         self.drag_offset = (0, 0)
-        self.drag_start_pointer = (0, 0)
+        self.drag_start_pointer = None
         self.dragging = False
         self.message = self.store.data.get("last_message", "")
         self.message_until = 0
@@ -683,9 +734,30 @@ class DesktopPetApp:
         self.sync_request_id: str | None = None
         self.quitting = False
 
+        self.trail = deque(maxlen=96)
+        self.flight = self.walk = self.scene = None
+        self.pending_scene = self.click_timer = None
+        self.last_tick = time.monotonic()
+        self.next_walk = self.last_tick + 20
+        self.scene_cache = {}
+        self.exchanging = self.checking = False
+        self.sync_seen = {}
+        self.update_text = tk.StringVar(value=f"当前版本 {APP_VERSION}")
+        self.new_tag = ""
         self.menu = tk.Menu(self.root, tearoff=False)
         self.menu.add_command(label="打开小窝", command=self.open_panel)
-        self.menu.add_command(label="轻轻碰你", command=lambda: self.react("轻轻碰你"))
+        self.menu.add_command(label="随机演一个", command=self.surprise)
+        library = tk.Menu(self.menu, tearoff=False)
+        for group, names in stage.GROUPS.items():
+            submenu = tk.Menu(library, tearoff=False)
+            for name in names:
+                submenu.add_command(label=name, command=lambda n=name: self.perform(n))
+            library.add_cascade(label=group, menu=submenu)
+        self.menu.add_cascade(label="动作点播", menu=library)
+        interact = tk.Menu(self.menu, tearoff=False)
+        for action in REACTIONS:
+            interact.add_command(label=action, command=lambda a=action: self.react(a))
+        self.menu.add_cascade(label="和 TA 互动", menu=interact)
         self.menu.add_command(label="隐藏桌宠（从右下角恢复）", command=self.hide_pet)
         self.menu.add_separator()
         self.menu.add_command(label="退出", command=self.quit_app)
@@ -693,7 +765,7 @@ class DesktopPetApp:
         self.canvas.bind("<ButtonPress-1>", self.start_drag)
         self.canvas.bind("<B1-Motion>", self.drag_window)
         self.canvas.bind("<ButtonRelease-1>", self.end_drag)
-        self.canvas.bind("<Double-Button-1>", lambda event: self.open_panel())
+        self.canvas.bind("<Double-Button-1>", self.double_click)
         self.canvas.bind("<Button-3>", self.show_menu)
         self.play_startup_animation()
 
@@ -744,6 +816,7 @@ class DesktopPetApp:
         self.animate()
         self.schedule_care_tick()
         self.schedule_sync_tick()
+        self.root.after(4000, self.update_tick)
         if self.store.is_new:
             self.root.after(600, self.open_panel)
             self.root.after(1300, lambda: self.notify("欢迎来到彼端。先在小窝里写下你们的名字和纪念日。"))
@@ -836,31 +909,139 @@ class DesktopPetApp:
         self.tray_icon.title = f"{APP_NAME} · {partner['name']}：{partner.get('status', '工作')}"
         self.tray_icon.update_menu()
 
+    def bounds(self):
+        return (
+            max(1, self.root.winfo_screenwidth() - self.width),
+            max(1, self.root.winfo_screenheight() - self.height),
+        )
+
+    def move(self, x, y, save=False):
+        w, h = self.bounds()
+        x, y = clamp(round(x), 0, w), clamp(round(y), 0, h)
+        self.root.geometry(f"+{x}+{y}")
+        if save:
+            self.store.data["pet"].update(x=x, y=y)
+            self.store.save()
+        return x, y
+
+    def double_click(self, event):
+        if self.click_timer:
+            self.root.after_cancel(self.click_timer)
+            self.click_timer = None
+        self.drag_start_pointer = None
+        self.open_panel()
+
     def start_drag(self, event: tk.Event) -> None:
+        if self.walk or self.flight:
+            self.walk = None
+            self.flight = None
+            self.set_status_animation(self.displayed_status())
         self.drag_offset = (event.x, event.y)
         self.drag_start_pointer = (event.x_root, event.y_root)
+        self.trail.clear()
+        self.trail.append((time.monotonic(), event.x_root, event.y_root))
         self.dragging = False
 
     def drag_window(self, event: tk.Event) -> None:
+        if not self.drag_start_pointer:
+            return
+        self.trail.append((time.monotonic(), event.x_root, event.y_root))
         if not self.dragging:
-            distance = abs(event.x_root - self.drag_start_pointer[0]) + abs(
-                event.y_root - self.drag_start_pointer[1]
-            )
-            if distance >= 6:
-                self.dragging = True
-                self.play_drag_animation()
-        x = self.root.winfo_pointerx() - self.drag_offset[0]
-        y = self.root.winfo_pointery() - self.drag_offset[1]
-        self.root.geometry(f"+{x}+{y}")
+            if math.dist(self.drag_start_pointer, (event.x_root, event.y_root)) < 6:
+                return
+            self.dragging = True
+            self.play_drag_animation()
+        self.move(
+            event.x_root - self.drag_offset[0], event.y_root - self.drag_offset[1]
+        )
 
-    def end_drag(self, _event: tk.Event) -> None:
-        pet = self.store.data["pet"]
-        pet["x"] = self.root.winfo_x()
-        pet["y"] = self.root.winfo_y()
-        self.store.save()
-        if self.dragging:
-            self.dragging = False
-            self.set_status_animation(self.displayed_status(), force_variant=True)
+    def end_drag(self, event: tk.Event) -> None:
+        if not self.drag_start_pointer:
+            return
+        self.drag_start_pointer = None
+        if not self.dragging:
+            self.click_timer = self.root.after(320, self.respond)
+            return
+        self.dragging = False
+        pos = self.move(
+            event.x_root - self.drag_offset[0], event.y_root - self.drag_offset[1], True
+        )
+        speed = companion.velocity(self.trail, time.monotonic())
+        if speed and self.store.data["pet"]["throw"]:
+            self.flight = companion.Flight(pos, speed, self.bounds())
+            self.start_scene("飞行", "motion")
+        else:
+            self.restore()
+
+    def respond(self):
+        self.click_timer = None
+        self.perform(random.choice(stage.CLICKS))
+
+    def surprise(self):
+        self.perform(
+            random.choice(
+                random.choices(
+                    list(stage.GROUPS.values()), weights=(10, 20, 20, 12, 12, 12, 14)
+                )[0]
+            )
+        )
+
+    def start_scene(self, name, mode):
+        self.scene = name
+        self.scene_cache.clear()
+        self.animation_mode = mode
+        self.animation_clip = None
+        self.animation_elapsed_ms = 0
+        self.animation_photo_index = -1
+        self.pet_photo = None
+
+    def perform(self, name):
+        if self.dragging or self.flight:
+            self.pending_scene = name
+            return
+        self.walk = None
+        self.start_scene(name, "once")
+
+    def restore(self):
+        if self.pending_scene:
+            name, self.pending_scene = self.pending_scene, None
+            self.perform(name)
+        else:
+            self.set_status_animation(self.displayed_status(), True)
+
+    def motion_tick(self, elapsed):
+        now = time.monotonic()
+        if self.flight:
+            pos, done = self.flight.step(min(0.08, elapsed / 1000))
+            self.move(*pos, save=done)
+            if done:
+                hit = self.flight.impact
+                self.flight = None
+                if hit and not self.pending_scene:
+                    self.perform("撞晕啦")
+                else:
+                    self.restore()
+        elif self.walk:
+            start, x, y, dx = self.walk
+            progress = min(1, (now - start) / 2.4)
+            self.move(x + dx * (1 - math.cos(math.pi * progress)) / 2, y, progress >= 1)
+            if progress >= 1:
+                self.walk = None
+                self.restore()
+        elif (
+            self.store.data["pet"]["roam"]
+            and self.pet_visible
+            and now >= self.next_walk
+            and self.animation_mode == "status"
+            and self.displayed_status() not in ("睡觉", "工作", "洗澡", "上厕所")
+        ):
+            self.next_walk = now + random.uniform(30, 70)
+            x, y = self.root.winfo_x(), self.root.winfo_y()
+            dx = random.randint(100, 230)
+            if x + dx > self.bounds()[0] or (x > dx and random.random() < 0.5):
+                dx = -dx
+            self.walk = now, x, y, dx
+            self.start_scene(random.choice(["小跑步", "螃蟹步", "漂浮踏步"]), "motion")
 
     def show_menu(self, event: tk.Event) -> None:
         self.menu.tk_popup(event.x_root, event.y_root)
@@ -913,10 +1094,24 @@ class DesktopPetApp:
             self.store.data["app"]["onboarding_complete"] = True
             self.store.save()
 
+    def send_scene(self, name):
+        self.perform(name)
+        self.store.add_interaction(
+            self.store.data["me"]["name"], "点播/" + name, "点播了「" + name + "」"
+        )
+        self.say(
+            "已发送到共享文件夹队列"
+            if self.store.data["sync"]["enabled"]
+            else "已保存，开启同步后发送"
+        )
+        self.request_sync()
+
     def react(self, action: str) -> None:
         message, mood, energy, longing = REACTIONS.get(action, ("我收到啦。", 3, 0, 2))
         self.store.apply_care_delta(mood, energy, longing)
         self.store.add_interaction(self.store.data["me"]["name"], action, message)
+        if action in REACTION_SCENES:
+            self.perform(REACTION_SCENES[action])
         self.say(message, seconds=4)
         self.request_sync()
         if self.panel and self.panel.exists():
@@ -951,11 +1146,62 @@ class DesktopPetApp:
                 pass
         self.sync_request_id = self.root.after(450, self.sync_now)
 
-    def sync_now(self, user_initiated: bool = False) -> dict:
+    def sync_now(self, user_initiated: bool = False):
         self.sync_request_id = None
-        result = self.store.sync_folder_once()
-        self.handle_sync_result(result, user_initiated)
-        return result
+        sync = self.store.data["sync"]
+        if not sync["enabled"] or not sync["folder"]:
+            return
+        if self.exchanging:
+            if user_initiated:
+                self.root.after(400, lambda: self.sync_now(True))
+            return
+        self.exchanging = True
+        folder = sync["folder"]
+        packet = self.store.make_sync_packet()
+        seen = dict(self.sync_seen)
+
+        def finish(packets, error):
+            self.exchanging = False
+            if not sync["enabled"] or sync["folder"] != folder:
+                return
+            changed = seen != self.sync_seen
+            self.sync_seen = seen
+            if changed or user_initiated or error != sync["last_error"]:
+                result = self.store.apply_exchange(packets, error)
+                self.handle_sync_result(result, user_initiated)
+
+        def work():
+            packets, error = exchange(Path(folder), packet, seen)
+            self.post_to_ui(lambda: finish(packets, error))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def update_tick(self):
+        if self.store.data["app"]["check_updates"]:
+            self.check_update()
+        self.root.after(3600000, self.update_tick)
+
+    def check_update(self):
+        if self.checking:
+            return
+        self.checking = True
+        self.update_text.set("正在检查更新…")
+
+        def finish(message, tag):
+            self.checking = False
+            self.update_text.set(message)
+            if tag and tag != self.new_tag:
+                self.notify(message + "，请在小窝设置中查看。")
+            self.new_tag = tag
+
+        def work():
+            try:
+                message, tag = companion.check_release(APP_VERSION)
+            except (OSError, ValueError, TypeError, KeyError):
+                message, tag = "无法连接 GitHub，稍后重试", ""
+            self.post_to_ui(lambda: finish(message, tag))
+
+        threading.Thread(target=work, daemon=True).start()
 
     def handle_sync_result(self, result: dict, user_initiated: bool = False) -> None:
         if result.get("status_changed") and self.status_source() == "partner":
@@ -966,6 +1212,16 @@ class DesktopPetApp:
         self.refresh_tray()
         if result.get("latest_message"):
             message = result["latest_message"]
+            action = result.get("action") or ""
+            name = action.removeprefix("点播/")
+            if (
+                action.startswith("点播/")
+                and name in stage.SCENES
+                and stage.SCENES[name][0] in stage.GROUPS
+            ):
+                self.perform(name)
+            else:
+                self.perform(REACTION_SCENES.get(action, "接住来信"))
             self.say(message, seconds=7)
             self.notify(message, f"{APP_NAME} · 收到 TA 的消息")
         elif result.get("status_changed"):
@@ -991,7 +1247,11 @@ class DesktopPetApp:
 
     def animate(self) -> None:
         self.phase += 1
-        self.advance_animation(ANIMATION_TICK_MS)
+        now = time.monotonic()
+        elapsed = min(250,round((now-self.last_tick)*1000))
+        self.last_tick = now
+        self.motion_tick(elapsed)
+        self.advance_animation(elapsed)
         self.draw()
         self.root.after(ANIMATION_TICK_MS, self.animate)
 
@@ -1022,6 +1282,7 @@ class DesktopPetApp:
             clip = load_gif_clip(path, str(variant.get("name", path.stem)))
         except (OSError, ValueError):
             return False
+        self.scene = None
         self.animation_clip = clip
         self.animation_mode = mode
         self.animation_variant_file = relative_path
@@ -1037,6 +1298,16 @@ class DesktopPetApp:
         if status not in STATUSES:
             status = "甜蜜"
         self.animation_status = status
+        if self.dragging or self.flight:
+            return True
+        self.walk = None
+        if self.store.data["pet"]["character"] != CHARACTERS[0]:
+            choices = stage.STATUS[status]
+            self.start_scene(
+                random.choice([n for n in choices if n != self.scene] or choices),
+                "status",
+            )
+            return True
         variants = self.animation_variants(status)
         if not variants:
             self.animation_clip = None
@@ -1056,6 +1327,9 @@ class DesktopPetApp:
         return False
 
     def play_startup_animation(self) -> None:
+        if self.store.data["pet"]["character"] != CHARACTERS[0]:
+            self.perform("元气挥手")
+            return
         variants = self.animation_variants("打招呼")
         random.shuffle(variants)
         for variant in variants:
@@ -1064,11 +1338,24 @@ class DesktopPetApp:
         self.set_status_animation(self.displayed_status(), force_variant=True)
 
     def play_drag_animation(self) -> None:
+        if self.store.data["pet"]["character"] != CHARACTERS[0]:
+            self.start_scene("悬空","motion")
+            return
         drag = self.animation_manifest.get("drag", {})
         if not self.load_animation_variant(drag, mode="drag", loops=1):
             self.set_status_animation(self.displayed_status(), force_variant=True)
 
     def advance_animation(self, elapsed_ms: int) -> None:
+        if self.scene:
+            self.animation_elapsed_ms += elapsed_ms
+            if self.animation_mode == "once" and self.animation_elapsed_ms >= 3600:
+                self.restore()
+            elif (
+                self.animation_mode == "status"
+                and self.animation_elapsed_ms >= self.animation_interval_ms()
+            ):
+                self.set_status_animation(self.displayed_status(), True)
+            return
         clip = self.animation_clip
         if not clip or not clip.frames:
             return
@@ -1098,6 +1385,17 @@ class DesktopPetApp:
             self.animation_photo_index = -1
 
     def draw_animation_pet(self, x: int, y: int) -> bool:
+        if self.scene:
+            index = (self.animation_elapsed_ms // 60) % 30
+            if index not in self.scene_cache:
+                pink = self.store.data["pet"]["character"] == "小粉猩"
+                self.scene_cache[index] = ImageTk.PhotoImage(
+                    stage.frame(self.scene, pink, index / 30), master=self.root
+                )
+            self.canvas.create_image(
+                x, y, image=self.scene_cache[index], anchor="center"
+            )
+            return True
         clip = self.animation_clip
         if not clip or not clip.frames:
             return False
@@ -1151,7 +1449,6 @@ class DesktopPetApp:
         partner = self.store.data["partner"]
         care = self.store.data["care"]
         showing_me = self.status_source() == "me"
-        display_profile = me if showing_me else partner
         display_status = self.displayed_status()
         status = STATUSES[display_status]
         display_name = me["name"] if showing_me else partner["name"]
@@ -1210,7 +1507,7 @@ class ControlPanel:
         self.window = tk.Toplevel(app.root)
         self.window.title("彼端 · 情侣小窝")
         self.window.geometry("660x720")
-        self.window.minsize(600, 660)
+        self.window.minsize(600, 460)
         self.window.configure(bg="#fffaf7")
         self.window.protocol("WM_DELETE_WINDOW", self.window.destroy)
         self.window.option_add("*Font", "{Microsoft YaHei} 10")
@@ -1222,9 +1519,15 @@ class ControlPanel:
         self.style.configure("TLabelframe", background="#fffaf7")
         self.style.configure("TLabelframe.Label", background="#fffaf7", foreground="#5a3342", font=("Microsoft YaHei", 10, "bold"))
         self.style.configure("TLabel", background="#fffaf7", foreground="#3f3342")
-        self.style.configure("TButton", padding=(10, 6))
-        self.style.configure("Accent.TButton", background="#ff6b8a", foreground="#ffffff")
-        self.style.map("Accent.TButton", background=[("active", "#f05275")])
+        for style in ("TRadiobutton","TCheckbutton"):
+            self.style.configure(style,background="#fffaf7",foreground="#493642",padding=3)
+            self.style.map(style,background=[("active","#fff1ef")])
+        self.style.configure("TNotebook",background="#fffaf7",borderwidth=0)
+        self.style.configure("TNotebook.Tab",padding=(12,7),background="#fffaf7")
+        self.style.map("TNotebook.Tab",background=[("selected","#ffdee4")],foreground=[("selected","#9b2643")])
+        self.style.configure("TButton", padding=(10, 6),background="#f6edec",borderwidth=0)
+        self.style.configure("Accent.TButton", background="#ce365b", foreground="#ffffff")
+        self.style.map("Accent.TButton", background=[("active", "#ac2446")])
 
         data = self.store.data
         self.me_name = tk.StringVar(value=data["me"]["name"])
@@ -1294,6 +1597,8 @@ class ControlPanel:
         settings_container, self.settings_tab = self.create_scrollable_tab()
         self.notebook.add(today_container, text="陪伴")
         self.notebook.add(appearance_container, text="动作")
+        self.library_container, self.library_tab = self.create_scrollable_tab()
+        self.notebook.add(self.library_container, text="点播")
         self.notebook.add(interact_container, text="互动")
         self.notebook.add(notes_container, text="留言")
         self.notebook.add(settings_container, text="设置")
@@ -1301,6 +1606,7 @@ class ControlPanel:
 
         self.build_today_tab()
         self.build_appearance_tab()
+        self.build_library()
         self.build_interact_tab()
         self.build_notes_tab()
         self.build_settings_tab()
@@ -1382,8 +1688,152 @@ class ControlPanel:
 
         self.anniversary_label = ttk.LabelFrame(self.today_tab, text="纪念日")
         self.anniversary_label.pack(fill="x")
-        self.anniversary_text = ttk.Label(self.anniversary_label, text="", font=("Microsoft YaHei", 12, "bold"))
+        self.anniversary_text = ttk.Label(
+            self.anniversary_label, text="", font=("Microsoft YaHei", 12, "bold")
+        )
         self.anniversary_text.pack(anchor="w", padx=12, pady=12)
+
+    def build_library(self):
+        pet = self.store.data["pet"]
+        self.character = tk.StringVar(value=pet["character"])
+        bar = ttk.Frame(self.library_tab)
+        bar.pack(fill="x", pady=(0, 14))
+        for name in CHARACTERS:
+            ttk.Radiobutton(
+                bar,
+                text=name,
+                variable=self.character,
+                value=name,
+                command=self.switch_character,
+            ).pack(side="left", padx=6)
+        self.switches = {}
+        for key, label in [("roam", "漫游"), ("throw", "甩动反弹")]:
+            var = tk.BooleanVar(value=pet[key])
+            self.switches[key] = var
+
+            def toggle(k=key, v=var):
+                pet[k] = v.get()
+                if k == "roam" and not v.get() and self.app.walk:
+                    self.app.walk = None
+                    self.app.restore()
+                self.store.save()
+
+            ttk.Checkbutton(bar, text=label, variable=var, command=toggle).pack(
+                side="right", padx=4
+            )
+        body = ttk.Frame(self.library_tab)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=1)
+        body.columnconfigure(1, weight=1)
+        options = ["全部动作"] + list(stage.GROUPS)
+        self.group = ttk.Combobox(body, values=options, state="readonly", width=19)
+        self.group.current(0)
+        self.group.grid(row=0, column=0, sticky="ew", padx=(0, 10))
+        self.group.bind("<<ComboboxSelected>>", self.fill_library)
+        self.search = tk.StringVar()
+        search_bar = ttk.Frame(body)
+        search_bar.grid(row=1, column=0, sticky="ew", padx=(0, 10), pady=6)
+        ttk.Label(search_bar, text="搜索").pack(side="left", padx=(0, 6))
+        ttk.Entry(search_bar, textvariable=self.search, width=16).pack(
+            side="left", fill="x", expand=True
+        )
+        self.search.trace_add("write", self.fill_library)
+        self.count_label = ttk.Label(body, foreground="#497674")
+        self.count_label.grid(row=2, column=0, sticky="w", pady=(0, 6))
+        items = ttk.Frame(body)
+        items.grid(row=3, column=0, sticky="nsew", padx=(0, 10))
+        self.actions = tk.Listbox(
+            items,
+            exportselection=False,
+            height=15,
+            width=19,
+            bg="#fffdfb",
+            fg="#402e36",
+            relief="flat",
+            highlightthickness=0,
+            font=("Microsoft YaHei", 11),
+            selectbackground="#ffdee4",
+            selectforeground="#962e49",
+            activestyle="none",
+        )
+        scroll = ttk.Scrollbar(items, command=self.actions.yview)
+        self.actions.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.actions.pack(side="left", expand=True, fill="both")
+        self.actions.bind("<<ListboxSelect>>", self.select_scene)
+        self.actions.bind("<Double-Button-1>", lambda _: self.play_scene(False))
+        right = ttk.Frame(body)
+        right.grid(row=0, column=1, rowspan=4, sticky="nsew")
+        self.caption = ttk.Label(right, font=("Microsoft YaHei", 13, "bold"))
+        self.caption.pack(pady=(12, 0))
+        self.preview = tk.Canvas(
+            right, width=228, height=228, bg="#fffaf7", highlightthickness=0
+        )
+        self.preview.pack()
+        self.poster = self.preview.create_image(114, 114)
+        for label, send in [("在桌面播放", False), ("发给 TA", True)]:
+            ttk.Button(
+                right,
+                text=label,
+                style="TButton" if send else "Accent.TButton",
+                command=lambda s=send: self.play_scene(s),
+            ).pack(fill="x", pady=4)
+        ttk.Button(right, text="随机演一个", command=self.app.surprise).pack(
+            fill="x", pady=4
+        )
+        self.fill_library()
+        self.window.after(100, self.preview_tick)
+
+    def switch_character(self):
+        self.store.data["pet"]["character"] = self.character.get()
+        self.appearance_list.delete(0, "end")
+        for state in self.animation_states:
+            self.appearance_list.insert(
+                "end", f"{state['status']}  ·  {len(self.variants_for(state))} 种动作"
+            )
+        self.appearance_list.selection_set(list(STATUSES).index(self.me_status.get()))
+        self.store.save()
+        self.app.set_status_animation(self.app.displayed_status(), True)
+        self.select_scene()
+        self.refresh_appearance_preview()
+
+    def fill_library(self, *_):
+        self.actions.delete(0, "end")
+        names = stage.GROUPS.get(self.group.get()) or sum(stage.GROUPS.values(), [])
+        for name in names:
+            if self.search.get().strip() in name:
+                self.actions.insert("end", name)
+        if self.actions.size():
+            self.actions.selection_set(0)
+        self.count_label.configure(text=f"共 {self.actions.size()} 个动作")
+        self.select_scene()
+
+    def select_scene(self, *_):
+        selected = self.actions.curselection()
+        self.chosen = self.actions.get(selected[0]) if selected else ""
+        self.caption.configure(text=self.chosen or "没有匹配的动作")
+        self.preview.itemconfigure(self.poster, image="")
+        self.frames = {}
+        self.frame = 0
+
+    def preview_tick(self):
+        if self.chosen and self.preview.winfo_ismapped():
+            if self.frame not in self.frames:
+                image = stage.frame(
+                    self.chosen, self.character.get() == "小粉猩", self.frame / 30
+                )
+                self.frames[self.frame] = ImageTk.PhotoImage(image, master=self.window)
+            self.preview.itemconfigure(self.poster, image=self.frames[self.frame])
+            self.frame = (self.frame + 1) % 30
+        self.window.after(60, self.preview_tick)
+
+    def play_scene(self, send):
+        if self.chosen:
+            self.app.show_pet()
+            if send:
+                self.app.send_scene(self.chosen)
+            else:
+                self.app.perform(self.chosen)
 
     def build_appearance_tab(self) -> None:
         source_frame = ttk.LabelFrame(self.appearance_tab, text="桌面状态来源")
@@ -1418,6 +1868,7 @@ class ControlPanel:
 
         self.appearance_list = tk.Listbox(
             state_frame,
+            exportselection=False,
             height=12,
             relief="flat",
             bg="#fffdfb",
@@ -1432,7 +1883,7 @@ class ControlPanel:
 
         current_status = self.store.data["me"]["status"]
         for index, state in enumerate(self.animation_states):
-            variants = state.get("variants", [])
+            variants = self.variants_for(state)
             status = state.get("status", "")
             self.appearance_list.insert("end", f"{status}  ·  {len(variants)} 种动作")
             if status == current_status:
@@ -1468,6 +1919,11 @@ class ControlPanel:
             return self.animation_states[selection[0]]
         return None
 
+    def variants_for(self,state):
+        if self.store.data["pet"]["character"] == CHARACTERS[0]:
+            return state.get("variants",[])
+        return [{"name":name} for name in stage.STATUS[state["status"]]]
+
     def refresh_appearance_preview(self) -> None:
         if not hasattr(self, "appearance_preview"):
             return
@@ -1477,7 +1933,7 @@ class ControlPanel:
             self.appearance_status.configure(text="")
             return
         status = str(state.get("status", ""))
-        variants = list(state.get("variants", []))
+        variants = self.variants_for(state)
         if not variants:
             self.appearance_preview.configure(image="", text="暂无动作")
             self.appearance_status.configure(text=f"{status} · 0 个动作")
@@ -1499,9 +1955,11 @@ class ControlPanel:
         selected_index %= len(variants)
         self.preview_variant_indices[status] = selected_index
         variant = variants[selected_index]
-        path = animation_file(str(variant.get("file", "")))
         try:
-            image = load_gif_preview(path)
+            if "file" in variant:
+                image = load_gif_preview(animation_file(variant["file"]))
+            else:
+                image = stage.frame(variant["name"],self.character.get()=="小粉猩",.15,220)
         except (OSError, ValueError):
             self.appearance_preview.configure(image="", text="动作不可用")
             self.appearance_status.configure(text=f"{status} · {len(variants)} 个动作")
@@ -1509,7 +1967,7 @@ class ControlPanel:
         self.appearance_preview_photo = ImageTk.PhotoImage(image)
         self.appearance_preview.configure(image=self.appearance_preview_photo, text="")
         self.appearance_status.configure(
-            text=f"{status} · {len(variants)} 个动作\n当前：{variant.get('name', path.stem)}"
+            text=f"{status} · {len(variants)} 个动作\n当前：{variant['name']}"
         )
 
     def use_selected_animation(self) -> None:
@@ -1528,7 +1986,7 @@ class ControlPanel:
         if not state:
             return
         status = str(state.get("status", "甜蜜"))
-        variants = list(state.get("variants", []))
+        variants = self.variants_for(state)
         if not variants:
             return
         current = self.preview_variant_indices.get(status, 0)
@@ -1691,6 +2149,29 @@ class ControlPanel:
         self.note_preview.pack(fill="x", padx=12, pady=(0, 12))
 
     def build_settings_tab(self) -> None:
+        updates = ttk.LabelFrame(self.settings_tab, text="软件更新", padding=10)
+        updates.pack(fill="x", pady=(0, 12))
+        self.auto_update = tk.BooleanVar(value=self.store.data["app"]["check_updates"])
+
+        def save_update():
+            self.store.data["app"]["check_updates"] = self.auto_update.get()
+            self.store.save()
+
+        ttk.Checkbutton(
+            updates,
+            text="每小时检查 GitHub 新版",
+            variable=self.auto_update,
+            command=save_update,
+        ).pack(anchor="w")
+        ttk.Label(updates, textvariable=self.app.update_text).pack(side="left")
+        ttk.Button(
+            updates,
+            text="查看发行版",
+            command=lambda: webbrowser.open(companion.RELEASES),
+        ).pack(side="right")
+        ttk.Button(updates, text="检查更新", command=self.app.check_update).pack(
+            side="right", padx=6
+        )
         profile = ttk.LabelFrame(self.settings_tab, text="名字")
         profile.pack(fill="x", pady=(0, 12))
         profile.columnconfigure(1, weight=1)
@@ -1746,6 +2227,8 @@ class ControlPanel:
         self.store.data["pet"]["animation_interval_seconds"] = seconds
         self.store.save()
         self.app.animation_variant_elapsed_ms = 0
+        if self.app.scene and self.app.animation_mode=="status":
+            self.app.animation_elapsed_ms = 0
         self.app.say(f"动作轮换已设为 {label}。")
 
     def save_status_source(self) -> None:
@@ -1909,6 +2392,8 @@ class ControlPanel:
         self.store.data["pet"]["x"] = 80
         self.store.data["pet"]["y"] = 120
         self.store.save()
+        self.app.walk = self.app.flight = None
+        self.app.restore()
         self.app.root.geometry("+80+120")
         self.app.say("我回到这里啦。")
 

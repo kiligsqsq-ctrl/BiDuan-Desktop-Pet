@@ -1,0 +1,32 @@
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers=(@VERSION_COMPONENTS@, 0),
+    prodvers=(@VERSION_COMPONENTS@, 0),
+    mask=0x3f,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo(
+      [
+        StringTable(
+          "080404B0",
+          [
+            StringStruct("CompanyName", "彼端"),
+            StringStruct("FileDescription", "彼端 · 窗边"),
+            StringStruct("FileVersion", "@VERSION@"),
+            StringStruct("InternalName", "BiDuanWindow"),
+            StringStruct("LegalCopyright", "Copyright (C) 2026 彼端"),
+            StringStruct("OriginalFilename", "BiDuanWindow.exe"),
+            StringStruct("ProductName", "彼端 · 窗边"),
+            StringStruct("ProductVersion", "@VERSION@")
+          ]
+        )
+      ]
+    ),
+    VarFileInfo([VarStruct("Translation", [2052, 1200])])
+  ]
+)

@@ -1,5 +1,5 @@
 #define MyAppName "彼端"
-#define MyAppVersion "0.4.2"
+#define MyAppVersion "0.5.0"
 #define MyAppPublisher "彼端"
 #define MyAppExeName "BiDuan.exe"
 
@@ -14,7 +14,7 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=..\release
-OutputBaseFilename=BiDuan_Setup_0.4.2
+OutputBaseFilename=BiDuan_Setup_{#MyAppVersion}
 SetupIconFile=..\assets\branding\biduan.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma2
@@ -25,7 +25,7 @@ RestartApplications=no
 AppMutex=Local\BiDuanCoupleDesktopPet
 MinVersion=10.0
 ArchitecturesAllowed=x64compatible
-VersionInfoVersion=0.4.2.0
+VersionInfoVersion={#MyAppVersion}.0
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription={#MyAppName} 安装程序
 

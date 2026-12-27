@@ -1,4 +1,9 @@
+param([switch]$Legacy)
 $ErrorActionPreference = "Stop"
+if (-not $Legacy) {
+    & "$PSScriptRoot\windowseat\build.ps1" -VerifyOnly
+    return
+}
 Set-Location -LiteralPath $PSScriptRoot
 
 if (-not (Test-Path -LiteralPath ".\.venv\Scripts\python.exe")) {
@@ -6,7 +11,7 @@ if (-not (Test-Path -LiteralPath ".\.venv\Scripts\python.exe")) {
     if ($LASTEXITCODE -ne 0) { throw "Failed to create Python environment." }
 }
 
-.\.venv\Scripts\python.exe -m pip install --upgrade pyinstaller pillow pystray
+.\.venv\Scripts\python.exe -m pip install pyinstaller -r requirements.txt
 if ($LASTEXITCODE -ne 0) { throw "Failed to install build dependencies." }
 
 .\.venv\Scripts\python.exe .\tools\build_icon.py
@@ -24,6 +29,7 @@ if ($LASTEXITCODE -ne 0) { throw "Tests failed." }
     --icon ".\assets\branding\biduan.ico" `
     --version-file ".\installer\version_info.txt" `
     --hidden-import "pystray._win32" `
+    --add-data ".\docs\dsh-pet-LICENSE.txt;docs" `
     --add-data ".\assets\branding;assets\branding" `
     --add-data ".\assets\animations;assets\animations" `
     .\src\biduan_pet.py
