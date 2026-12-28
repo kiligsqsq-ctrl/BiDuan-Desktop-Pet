@@ -1,9 +1,46 @@
 """Verify the bundled non-editable source GIF catalogue and exclude draft art."""
 
 import json
+import struct
 import sys
 from hashlib import sha256
 from pathlib import Path
+
+ICON = Path("assets", "branding", "biduan-window.ico")
+SOURCE_ICON = Path(__file__).resolve().parents[1] / ICON
+
+
+def verify_windows_icon(executable):
+    """Compare the first Windows icon group to the ICO, including every DPI."""
+    import pefile  # Installed with PyInstaller on Windows; not a runtime dependency.
+
+    source = SOURCE_ICON.read_bytes()
+    with pefile.PE(str(executable), fast_load=True) as pe:
+        pe.parse_data_directories(
+            directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_RESOURCE"]]
+        )
+        entries = {
+            item.id: item.directory for item in pe.DIRECTORY_ENTRY_RESOURCE.entries
+        }
+
+        def contents(entry):
+            data = entry.directory.entries[0].data.struct
+            return pe.get_data(data.OffsetToData, data.Size)
+
+        # RT_GROUP_ICON uses a 16-bit RT_ICON id in place of each ICO file offset.
+        group = contents(entries[14].entries[0])
+        frames = {entry.id: entry for entry in entries[3].entries}
+        if group[:6] != source[:6]:
+            raise ValueError(f"{executable}: incorrect main icon group")
+        for i in range(struct.unpack_from("<H", source, 4)[0]):
+            src, dst = 6 + 16 * i, 6 + 14 * i
+            length, offset = struct.unpack_from("<II", source, src + 8)
+            index = struct.unpack_from("<H", group, dst + 12)[0]
+            expected = source[offset : offset + length]
+            same_format = source[src : src + 12] == group[dst : dst + 12]
+            if not same_format or expected != contents(frames[index]):
+                raise ValueError(f"{executable}: unexpected icon frame {i}")
+    print(f"Verified Windows icon in {Path(executable).name}")
 
 
 def verify(pack, release):
@@ -37,11 +74,12 @@ def verify(pack, release):
         base = pack.parent
         assert {a.name for a in (base / "art").iterdir()} == {
             "window.png",
-            "couple.ico",
             "icons-more.json",
         }
         assert not list(base.rglob("embrace.png")) and not list(base.rglob("rose.png"))
         assert (base / "assets" / "branding" / "icons.json").exists()
+        assert (base / ICON).read_bytes() == SOURCE_ICON.read_bytes()
+        verify_windows_icon(base.parent / "BiDuanWindow.exe")
         assert list(base.rglob("qschannelbackend.dll"))
         assert list(base.rglob("_cffi_backend*.pyd")), "PyNaCl needs the CFFI extension"
         assert (base / "guide.pdf").read_bytes()[:5] == b"%PDF-"
@@ -61,4 +99,7 @@ def verify(pack, release):
 
 
 if __name__ == "__main__":
-    verify(Path(sys.argv[1]), "--release" in sys.argv)
+    if sys.argv[1] == "--icon":
+        verify_windows_icon(sys.argv[2])
+    else:
+        verify(Path(sys.argv[1]), "--release" in sys.argv)

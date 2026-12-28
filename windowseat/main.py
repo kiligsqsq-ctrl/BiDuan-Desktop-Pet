@@ -17,7 +17,7 @@ from desktop import Desktop, work_area
 from letters import Mailbox
 from local_media import LocalMedia
 from motion import (
-    ART,
+    ASSETS,
     CLIPS,
     COMMON,
     IDLE,
@@ -61,7 +61,7 @@ class Home(QWidget, Album, Preferences, Mailbox, PairPage, LocalMedia):
             None, Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinimizeButtonHint
         )
         self.setWindowTitle("彼端 · 窗边")
-        self.setWindowIcon(QIcon(str(ART / "couple.ico")))
+        self.setWindowIcon(QApplication.windowIcon())
         self.local_test = local_test
         self.base = Path(path)
         self.v = Vault(self.base / "window.db")
@@ -229,11 +229,10 @@ class Home(QWidget, Album, Preferences, Mailbox, PairPage, LocalMedia):
         h = layout(bar, QHBoxLayout, 6, (15, 6, 9, 6))
         bar.setFixedHeight(58)
         logo = label()
-        logo.setPixmap(
-            poster("together").scaled(
-                42, 40, Qt.KeepAspectRatio, Qt.SmoothTransformation
-            )
-        )
+        logo.setObjectName("brandLogo")
+        logo.setFixedSize(40, 40)
+        logo.setAlignment(Qt.AlignCenter)
+        logo.setPixmap(self.windowIcon().pixmap(logo.size(), self.devicePixelRatioF()))
         h.addWidget(logo)
         h.addWidget(label("彼端", "brand"))
         h.addWidget(label("窗边", "demo"))
@@ -752,7 +751,7 @@ def application():
     app.setQuitOnLastWindowClosed(False)
     app.setStyle("Fusion")
     app.setStyleSheet((ROOT / "style.qss").read_text(encoding="utf-8"))
-    app.setWindowIcon(QIcon(str(ART / "couple.ico")))
+    app.setWindowIcon(QIcon(str(ASSETS / "branding" / "biduan-window.ico")))
     return app
 
 

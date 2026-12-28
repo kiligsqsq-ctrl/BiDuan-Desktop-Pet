@@ -4,12 +4,15 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from local_relay import Relay
 from main import Home, application
-from motion import CLIPS, PINK, POOL, original, poster, sequence
-from PySide6.QtCore import QEvent, QPoint, Qt
+from motion import ASSETS, CLIPS, PINK, POOL, original, poster, sequence
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt
+from PySide6.QtGui import QIcon
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QLabel, QSystemTrayIcon
 
 
 class TestWindow(unittest.TestCase):
@@ -212,6 +215,26 @@ class TestWindow(unittest.TestCase):
         b.play_arrival()
         self.assertFalse(b.desktop.player.key)
         self.assertEqual(b.v.count(b.link.room), 4)
+
+    def test_brand_is_independent_of_cast(self):
+        brand = QIcon(str(ASSETS / "branding" / "biduan-window.ico"))
+        sizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
+        self.assertEqual(sorted(s.width() for s in brand.availableSizes()), sizes)
+        h = self.h
+        with patch.object(QSystemTrayIcon, "show"):
+            h.install_tray()
+        logo = h.findChild(QLabel, "brandLogo")
+        for role in (1, 0):
+            h.set_role(role)
+            for icon in (self.app.windowIcon(), h.windowIcon(), h.tray.icon()):
+                for size in (16, 40, 256):
+                    pixels = QSize(size, size)
+                    image = icon.pixmap(pixels, 1.0).toImage()
+                    self.assertFalse(image.isNull())
+                    self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+                    self.assertEqual(image, brand.pixmap(pixels, 1.0).toImage())
+            expected = brand.pixmap(logo.size(), logo.devicePixelRatioF())
+            self.assertEqual(logo.pixmap().toImage(), expected.toImage())
 
     def test_rotation_and_custom_drag_by_role(self):
         h = self.h

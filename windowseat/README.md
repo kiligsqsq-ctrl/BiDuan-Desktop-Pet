@@ -1,8 +1,10 @@
-# 彼端 · 窗边 1.2.1
+# 彼端 · 窗边
 
-给异地情侣的 Windows 10 / 11 x64 桌面应用。一个人可以离线养桌宠，配对后只联系经自己确认的另一半，没有陌生人匹配或公共聊天室。可在桌面看对方主动分享的近况，传递一段动作和一句话。没有自动读取窗口、摄像头、位置或输入内容来猜测你的近况。
+彼端桌宠的 Windows 10 / 11 x64 客户端。**目前仅内置小福猩和小粉猩系列**，更多 IP 系列见[产品路线图](../docs/ROADMAP.md)。本地导入 GIF 只用于自定义动作。
 
-先看 [图文说明](guide.pdf)。在 [GitHub Releases](https://github.com/kiligsqsq-ctrl/BiDuan-Desktop-Pet/releases/latest) 选择 `BiDuan_Window_Setup_1.2.1_x64.exe`，可离线安装，不要求用户安装 Python。
+一个人可以离线养桌宠，配对后只联系经自己确认的另一半，没有陌生人匹配或公共聊天室。可在桌面看对方主动分享的近况，传递一段动作和一句话。没有自动读取窗口、摄像头、位置或输入内容来猜测你的近况。
+
+先看 [图文说明](guide.pdf)。在 [GitHub Releases](https://github.com/kiligsqsq-ctrl/BiDuan-Desktop-Pet/releases/latest) 选择 `BiDuan_Window_Setup_版本号_x64.exe`，可离线安装，不要求用户安装 Python。
 从 0.5 切换时，必须先从 Windows 的应用列表中卸载早期版；旧版数据保留，不自动导入窗边。窗边 1.0 和 1.1 用户从托盘“退出彼端”后直接运行新包，沿用安装目录、档案、信箱和已选中继。
 从 1.2 开始，安装版默认自动检查和下载正式更新，退出程序时原地安装，也可在“偏好”中立即更新。关闭窗口只收至托盘。更新来源、发布条件和测试方法见 [更新发布流程](更新发布.md)。
 
@@ -31,13 +33,15 @@
 - 正文、草稿及连接密钥等使用 PyNaCl 加密后保存，存档主密钥由 Windows 当前用户的 DPAPI 保护。SQLite 索引和投递元数据不全部加密。不能防范已能使用同一 Windows 用户身份的其他软件。
 - 通过 HTTPS 发送加密数据包，动作使用内置素材编号。中继可见 IP、时间、随机频道、数据长度，可能暂存密文。不要公开邀请码或核对信息。连接不代表对方正在线。离线解除配对不保证送达另一端。
 - 只读参考：[ntfy 订阅接口](https://docs.ntfy.sh/subscribe/api/)、[服务限制](https://docs.ntfy.sh/publish/#limitations)、[隐私说明](https://docs.ntfy.sh/privacy/)。
-- 只使用用户提供的 GIF，不包含旧版重绘角色。主画面背景单独存放；应用和托盘图标来自用户提供的双人原片。仓库公开不等于对角色素材另行授权。
+- 角色只使用用户提供的 GIF，不包含旧版重绘角色。主画面背景和彼端品牌图标独立于角色素材。仓库公开不等于对角色素材另行授权。
 
 ## 本地开发
 
 从项目根目录、PowerShell 7 运行。已验证的环境为 Python 3.12 x64、PyInstaller 6.21、Inno Setup 7（含简体中文，ISCC.exe 在 PATH 或 .tools 下）、Node 24（专用中继测试）。依赖见 windowseat/requirements.txt。图标定义和许可证还依赖根目录下 assets/branding/ 中的 icons.json 与 lucide-LICENSE.txt。
 
-源码只记录窗边版的动作清单和摘要，不在 Git 中重复托管 520 个 GIF。先安装同版本的正式安装包，以下命令自动从注册表定位它；也可以给 restore_pack.py 传入程序安装目录。脚本只在项目 pack 内补齐清单所列文件，不读取个人目录和信箱。完整测试需要 Node 24，静态检查另需 Ruff。
+品牌图标源文件是 [biduan-window.png](../assets/branding/biduan-window.png)。从项目根目录运行 `.\tools\build_window_icon.ps1` 可生成 16 至 256 像素的 10 档 [Windows 图标](../assets/branding/biduan-window.ico) 和[文档用预览图](../assets/branding/biduan-window-256.png)。程序、托盘、顶栏和安装程序共用这份 ICO；更换角色无需重新制作图标。
+
+源码只记录窗边版的动作清单和摘要，不在 Git 中重复托管 520 个 GIF。先安装使用同一份动作清单的正式安装包，以下命令自动从注册表定位它；也可以给 restore_pack.py 传入程序安装目录。脚本只在项目 pack 内补齐清单所列文件，不读取个人目录和信箱。完整测试需要 Node 24，静态检查另需 Ruff。
 
 ```powershell
 py -3.12 -m venv .venv
@@ -57,7 +61,7 @@ node --test windowseat\service\test.mjs
 - 首次准备本机素材可用 prepare_assets.py 加源目录路径。已有 pack 时直接验证即可。不要重新绘制、修改或替换原文件，也不要改变已发布的动作编号。添加素材需同步维护清单、数量和验证用例。art/ 下曾废弃的图不属于应用资源。
 - guide.pdf 是随包交付的本地说明。需要刷新时先跑界面测试，再用装有 ReportLab 的 Python 运行 make_guide.py。该脚本依赖系统微软雅黑和 artifacts/station 下隔离测试的截图。
 - 独立动作图鉴共 14 页，按角色与场景排列，可按标题和原文件名索引。用同时安装 PySide6 和 ReportLab 的 Python 运行 make_catalog.py 生成，不会改变 GIF。仅重新选片时需要设置 `BIDUAN_ASSET_ROOT` 指向原始库；普通构建无需原始库。
-- build.ps1 会校验完整素材、TLS、_cffi_backend、PDF 和图标，在不联网的临时档案中启动实际 EXE。通过后才运行 ISCC。每次构建目录均带时间戳；同版本输出会更新 release 下同名安装程序与说明。不可单独移动 onedir 目录内的 EXE。
+- build.ps1 会校验完整素材、TLS、_cffi_backend、PDF 和图标，在不联网的临时档案中启动实际 EXE。通过后才运行 ISCC。构建时会逐档比对主程序和安装器内嵌的 Windows 图标与品牌 ICO，也可用 `verify_pack.py --icon 程序路径` 单独复查。每次构建目录均带时间戳；同版本输出会更新 release 下同名安装程序与说明。不可单独移动 onedir 目录内的 EXE。
 - 自动检查只跑无须原片的核心和服务测试以及旧版兼容测试。发布前仍须从安装版恢复原片，运行完整测试、安装包检查和桌面交互验收。
 
 ## 仍待完成

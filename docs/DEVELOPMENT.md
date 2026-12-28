@@ -1,5 +1,10 @@
 # 彼端桌宠源码开发指南
 
+当前版本请看[窗边版开发与构建](../windowseat/README.md)和[更新发布流程](../windowseat/更新发布.md)。品牌图标源文件在 `assets/branding/` 中，与角色系列分开维护。
+
+<details>
+<summary>早期 0.5.0 MVP 开发记录（仅供旧版维护）</summary>
+
 ## 技术栈
 
 - Python 3.12
@@ -123,3 +128,5 @@ py -3.12 -m venv .venv
 - `windows_integration.py`：托盘、开机启动和单实例
 
 拆分应伴随测试迁移，避免一次性重写造成行为回退。
+
+</details>

@@ -19,11 +19,11 @@ try {
     [IO.File]::WriteAllText("$out\version_info.txt",$versionInfo,[Text.UTF8Encoding]::new($false))
     & $python -X utf8 verify_pack.py pack
     if ($LASTEXITCODE) {throw 'Original GIF verification failed'}
-    & $python -m PyInstaller --onedir --windowed --name BiDuanWindow --log-level WARN --noupx --icon "$PSScriptRoot\art\couple.ico" --version-file "$out\version_info.txt" `
+    & $python -m PyInstaller --onedir --windowed --name BiDuanWindow --log-level WARN --noupx --icon "$root\assets\branding\biduan-window.ico" --version-file "$out\version_info.txt" `
         --specpath $out --distpath $dist --workpath $work `
         --add-data "$PSScriptRoot\pack;pack" --add-data "$PSScriptRoot\style.qss;." `
         --add-data "$PSScriptRoot\guide.pdf;." --add-data "$PSScriptRoot\relay.txt;." `
-        --add-data "$PSScriptRoot\art\window.png;art" --add-data "$PSScriptRoot\art\couple.ico;art" `
+        --add-data "$PSScriptRoot\art\window.png;art" --add-data "$root\assets\branding\biduan-window.ico;assets\branding" `
         --add-data "$PSScriptRoot\art\icons-more.json;art" --add-data "$root\assets\branding\icons.json;assets\branding" `
         --add-data "$root\assets\branding\lucide-LICENSE.txt;assets\branding" `
         --hidden-import _cffi_backend --copy-metadata PySide6-Essentials --copy-metadata shiboken6 --copy-metadata PyNaCl --copy-metadata cffi `
@@ -41,6 +41,8 @@ try {
         $installer="$root\release\BiDuan_Window_Setup_${version}_x64.exe"
         & $python -X utf8 -c 'from updates import verify_identity; import sys; verify_identity(sys.argv[1],sys.argv[2])' $installer $version
         if ($LASTEXITCODE) {throw 'Installer identity check failed'}
+        & $python -X utf8 verify_pack.py --icon $installer
+        if ($LASTEXITCODE) {throw 'Installer icon verification failed'}
         Copy-Item -LiteralPath "$PSScriptRoot\guide.pdf" -Destination "$root\release\彼端窗边使用说明_$version.pdf"
         Write-Output "Installer: $installer"
     }

@@ -15,7 +15,7 @@ INK, MUTED, ROSE, GREEN = "#372E42", "#686174", "#B42E56", "#11695E"
 for key, font in [("Body", "msyh"), ("Strong", "msyhbd")]:
     pdfmetrics.registerFont(TTFont(key, "C:/Windows/Fonts/" + font + ".ttc"))
 doc = Canvas(str(HERE / "guide.pdf"), pagesize=(W, H), pageCompression=1)
-doc.setTitle("彼端 · 窗边  |  两个人的桌宠使用说明")
+doc.setTitle("彼端桌宠  |  窗边使用说明")
 doc.setAuthor("彼端")
 
 
@@ -38,7 +38,9 @@ def rule(y):
 def start(page, title, lead):
     doc.setFillColor(HexColor("#FFFCFA"))
     doc.rect(0, 0, W, H, fill=1, stroke=0)
-    put(34, 39, "彼端  ·  窗边", 14, ROSE, True)
+    logo = HERE.parent / "assets" / "branding" / "biduan-window-256.png"
+    doc.drawImage(str(logo), 34, H - 44, 23, 23, mask="auto")
+    put(64, 39, "彼端  ·  窗边", 14, ROSE, True)
     put(439, 39, "使用说明    /    0" + str(page) + "   共 4 页", 10, MUTED)
     rule(54)
     put(34, 92, title, 24, INK, True)
@@ -71,7 +73,7 @@ def point(y, title, *lines, x=286, color=ROSE, width=279):
 start(
     1,
     "先让它住在你的桌面上",
-    "第一次打开不用登录。可以先一个人试，等另一半装好再配对。",
+    "目前内置小福猩和小粉猩系列。一个人可以离线使用，想分享近况时再配对。",
 )
 shot("screen0", 34, 144)
 point(
