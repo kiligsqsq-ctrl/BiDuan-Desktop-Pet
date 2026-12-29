@@ -1,5 +1,6 @@
 #define AppName "彼端 · 窗边"
 #define ExeName "BiDuanWindow.exe"
+#define ShortcutIcon "_internal\assets\branding\biduan-window.ico"
 #ifndef BuildVersion
   #error Please define BuildVersion from app_version.py
 #endif
@@ -43,8 +44,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "{#PackageRoot}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#ExeName}"; AppUserModelID: "BiDuan.WindowSeat"; Check: ShouldCreateIcons
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#ExeName}"; Tasks: desktopicon; AppUserModelID: "BiDuan.WindowSeat"; Check: ShouldCreateIcons
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#ExeName}"; IconFilename: "{app}\{#ShortcutIcon}"; AppUserModelID: "BiDuan.WindowSeat"; Check: ShouldCreateIcon('{autoprograms}')
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#ExeName}"; IconFilename: "{app}\{#ShortcutIcon}"; Tasks: desktopicon; AppUserModelID: "BiDuan.WindowSeat"; Check: ShouldCreateIcon('{autodesktop}')
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "BiDuanWindow"; Flags: uninsdeletevalue
 [Run]
@@ -58,15 +59,32 @@ const
   LegacyKey = '{57AFB5DA-AD72-4BC4-9A8F-6CF53EE6F9F4}_is1';
   CurrentKey = '{93AC949C-2146-42E8-A206-3F4840382EE4}_is1';
 
+var
+  Upgrading: Boolean;
+
 function IsUpdate: Boolean;
 begin
   Result := ExpandConstant('{param:BDUPDATE|0}') = '1';
 end;
 
-function ShouldCreateIcons: Boolean;
+function ShouldCreateIcon(const Folder: String): Boolean;
 begin
-  Result := (not IsUpdate) and (not WizardNoIcons) and
-    ((not WizardSilent) or (ExpandConstant('{param:BDCREATEICONS|0}') = '1'));
+  Result := (not Upgrading) and (not IsUpdate) and (not WizardNoIcons) and
+    ((not WizardSilent) or (ExpandConstant('{param:BDCREATEICONS|0}') = '1')) and
+    (not FileExists(ExpandConstant(Folder + '\{#AppName}.lnk')));
+end;
+
+#include "shortcut_icon.iss"
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  AppFile, IconFile: String;
+begin
+  if (CurStep <> ssPostInstall) or (not Upgrading) then Exit;
+  AppFile := ExpandConstant('{app}\{#ExeName}');
+  IconFile := ExpandConstant('{app}\{#ShortcutIcon}');
+  RefreshShortcutIcon(ExpandConstant('{autodesktop}\{#AppName}.lnk'), AppFile, IconFile);
+  RefreshShortcutIcon(ExpandConstant('{autoprograms}\{#AppName}.lnk'), AppFile, IconFile);
 end;
 
 function ShouldReopen: Boolean;
@@ -114,7 +132,8 @@ begin
     Result := '已安装早期版彼端。请先从 Windows「已安装的应用」卸载旧版彼端（保留存档），再继续安装。';
     Exit;
   end;
-  if RegQueryStringValue(HKCU, UninstallRoot + CurrentKey, 'InstallLocation', Previous) and (Previous <> '') then
+  Upgrading := RegQueryStringValue(HKCU, UninstallRoot + CurrentKey, 'InstallLocation', Previous) and (Previous <> '');
+  if Upgrading then
   begin
     if CompareText(RemoveBackslashUnlessRoot(Previous), RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) <> 0 then
     begin
