@@ -10,5 +10,6 @@ art/*.md
 *.lock
 # The Windows installer supplies these files. Keep the verified catalog in Git.
 pack/*.gif
+status/*.gif
 # Keep machine-specific QA notes and release logs local.
 验收记录*.md

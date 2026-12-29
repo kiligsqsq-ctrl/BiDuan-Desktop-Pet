@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>彼端 · 近况动图对照</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;padding:24px;max-width:1220px;color:#392e40;background:#fffdfc;font:15px/1.5 "Microsoft YaHei UI",sans-serif}
+button{color:inherit;font:inherit;cursor:pointer;background:transparent;border:0}
+button:focus-visible{outline:2px solid #aa3255;outline-offset:2px}
+header,nav,h2,footer{display:flex;align-items:center;gap:12px}
+h1{font-size:23px;margin:0}
+header span,h2 span,small{font-size:13px;font-weight:400;color:#766e7a}
+header span{margin-left:auto}
+nav{flex-wrap:wrap;gap:4px;padding-block:20px 14px;border-bottom:1px solid #ebdfe2}
+nav button{padding:7px 15px;border-radius:6px}
+nav button:hover,.gif:hover{background:#f8edef}
+nav button[aria-pressed=true]{color:white;background:#ad3055}
+main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:32px}
+h2{font-size:19px;color:#975121;margin:22px 0 16px}
+section+section h2{color:#ae315e}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:16px 10px}
+.gif{padding:10px 6px;border-radius:8px;background:#fff5ee}
+section+section .gif{background:#fcf1f5}
+section+section .gif:hover{background:#f6e5ec}
+.gif img{display:block;width:100%;height:148px;object-fit:contain;margin:0 auto 6px}
+small{display:block;line-height:1.75}
+p{grid-column:1/-1;color:#726777;padding:38px 0;margin:0;text-align:center;border-block:1px dashed #e6d9db}
+dialog{background:white;color:inherit;width:min(460px,94%);border:0;border-radius:8px;padding:20px}
+dialog::backdrop{background:#26162c96}
+dialog img{width:100%;height:min(50vh,400px);object-fit:contain}
+footer{justify-content:space-between;text-align:center}
+footer button,#close{font:26px/1.25 system-ui;width:38px;height:38px;flex-shrink:0;border-radius:50%;background:#f8eef1}
+#close{display:block;margin-left:auto}
+@media(max-width:850px){.grid{grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr))}}
+@media(max-width:620px){
+body{padding:14px}
+h1{font-size:19px}
+header{flex-wrap:wrap;gap:6px}
+header img{width:36px;height:36px}
+header span{margin-left:0}
+nav{padding-top:10px}
+nav button{padding:6px 10px}
+main{grid-template-columns:minmax(0,1fr);gap:10px}
+.gif img{height:125px}
+}
+</style>
+<header>
+  <img src="data:image/png;base64,$logo" width="48" height="48" alt="">
+  <h1>彼端 · 近况动图对照</h1>
+  <span>默认轮换 · $total 段原片 · v$version</span>
+</header>
+<nav aria-label="近况">$tabs</nav>
+<main></main>
+<dialog aria-labelledby="name">
+  <button id="close" type="button" aria-label="关闭">×</button>
+  <img id="large" alt="">
+  <footer>
+    <button id="prev" type="button" aria-label="上一段">‹</button>
+    <div><b id="name"></b><small id="number"></small></div>
+    <button id="next" type="button" aria-label="下一段">›</button>
+  </footer>
+</dialog>
+$groups
+<script>
+const main = document.querySelector("main");
+const modal = document.querySelector("dialog");
+const large = document.querySelector("#large");
+const tabs = Array.from(document.querySelectorAll("[data-tab]"));
+let clips = [], current = 0;
+function zoom(index) {
+  current = (index + clips.length) % clips.length;
+  const btn = clips[current];
+  large.src = btn.querySelector("img").src;
+  document.querySelector("#name").textContent = btn.getAttribute("aria-label");
+  document.querySelector("#number").textContent = btn.querySelector("small").textContent;
+  if (!modal.open) modal.showModal();
+}
+function select(tab) {
+  for (const other of tabs) other.setAttribute("aria-pressed", String(other === tab));
+  const template = document.getElementById("group" + tab.dataset.tab);
+  main.replaceChildren(template.content.cloneNode(true));
+  clips = Array.from(main.querySelectorAll("button"));
+  clips.forEach((clip, index) => clip.onclick = () => zoom(index));
+}
+for (const tab of tabs) tab.onclick = () => select(tab);
+document.querySelector("#close").onclick = () => modal.close();
+document.querySelector("#prev").onclick = () => zoom(current - 1);
+document.querySelector("#next").onclick = () => zoom(current + 1);
+modal.onkeydown = event => {
+  if (event.key === "ArrowLeft") zoom(current - 1);
+  if (event.key === "ArrowRight") zoom(current + 1);
+};
+modal.onclose = () => large.removeAttribute("src");
+select(tabs[0]);
+</script>
+</html>

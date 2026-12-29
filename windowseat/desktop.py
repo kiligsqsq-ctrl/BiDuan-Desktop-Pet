@@ -3,7 +3,7 @@
 import random
 from time import monotonic
 
-from motion import IDLE, Player, icon, paint_sprite, poster
+from motion import IDLE, Player, icon, neutral, paint_sprite, poster
 from PySide6.QtCore import QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication, QPainter
 from PySide6.QtWidgets import QApplication, QMenu, QWidget
@@ -47,6 +47,8 @@ class Desktop(QWidget):
         self.dragging = False
         self.last = ""
         self.context = None
+        self.pool = ()
+        self.remaining = []
         self.rotate_at = 0
         self.actor = owner.who
         self.status = ""
@@ -71,15 +73,7 @@ class Desktop(QWidget):
         self.update()
         stage = getattr(self.owner, "scenery", None)
         if stage and stage.isVisible() and not stage.player.key:
-            if (
-                self.status
-                and self.last
-                and self.player.key == self.last
-                and not self.owner.quiet
-            ):
-                stage.set_frame(pix)
-            elif stage.pix.cacheKey() != poster(stage.current, 400).cacheKey():
-                stage.set_frame(poster(stage.current, 400))
+            stage.rest()
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -106,7 +100,8 @@ class Desktop(QWidget):
         status = self.owner.display()
         actor = self.owner.display_actor()
         self.actor, self.status = actor, status
-        context = (actor, status, self.owner.interval)
+        self.pool = tuple(self.owner.status_pool(status)) if status else ()
+        context = (actor, status, self.owner.interval, self.pool)
         if self.context != context:
             self.context = context
             self.last = ""
@@ -114,6 +109,9 @@ class Desktop(QWidget):
             self.remaining = []
         if not self.isVisible():
             self.player.stop()
+            stage = getattr(self.owner, "scenery", None)
+            if stage and not stage.player.key:
+                stage.rest()
             return
         if status:
             self.idle_moment()
@@ -131,7 +129,7 @@ class Desktop(QWidget):
         try:
             return poster(key, path=self.owner.media_path(key))
         except (OSError, ValueError):
-            return poster(IDLE[self.actor])
+            return neutral(self.actor)
 
     def start_clip(self, key, loop=False, once=False):
         try:
@@ -141,7 +139,7 @@ class Desktop(QWidget):
             if self.owner.media_path(key):
                 self.owner.failed_media.add(key)
             self.player.stop()
-            self.set_frame(poster(IDLE[self.actor]))
+            self.set_frame(neutral(self.actor))
             self.owner.toast("本机 GIF 暂时无法播放，已使用默认形象")
             return False
 
@@ -156,13 +154,17 @@ class Desktop(QWidget):
     def ensure_playing(self):
         if self.dragging or self.press is not None:
             return
-        if self.owner.display() != self.status:
+        if self.owner.display() != self.status or (
+            self.status and tuple(self.owner.status_pool(self.status)) != self.pool
+        ):
             self.rest()
             return
         if self.owner.quiet or not self.isVisible() or self.player.timer.isActive():
             return
         # A suspended timer or invalid user GIF must not leave a selected status frozen.
-        if self.status or (not self.owner.follow and self.owner.idle_key()):
+        if self.pool or (
+            not self.status and not self.owner.follow and self.owner.idle_key()
+        ):
             self.rest()
 
     def idle_moment(self):
@@ -179,11 +181,14 @@ class Desktop(QWidget):
                     else random.choice(["blink", "idle", "a6904"])
                 )
             return
-        pool = self.owner.status_pool(self.status)
+        pool = self.pool
+        if tuple(self.owner.status_pool(self.status)) != pool:
+            self.rest()
+            return
         if not pool:
             self.last = ""
             self.player.stop()
-            self.set_frame(poster(IDLE[self.actor]))
+            self.set_frame(neutral(self.actor))
             return
         if self.last not in pool or monotonic() >= self.rotate_at:
             # Shuffle without replacement; never repeat across a cycle boundary.
@@ -322,6 +327,8 @@ class Desktop(QWidget):
             action("link", "邀请另一半", lambda: self.owner.open_page(4))
         action("mail", "信箱", self.owner.open_received)
         action("clapperboard", "动作册", lambda: self.owner.open_page(1))
+        if self.owner.local_status:
+            action("shuffle", "调整我的近况动作", self.owner.edit_my_rotation)
         menu.addSeparator()
         action(
             "moon",
@@ -348,4 +355,4 @@ class Desktop(QWidget):
         self.hover.stop()
         stage = getattr(self.owner, "scenery", None)
         if stage and not stage.player.key:
-            stage.set_frame(poster(stage.current, 400))
+            stage.rest()

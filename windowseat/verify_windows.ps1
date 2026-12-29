@@ -178,6 +178,17 @@ try{
   Press $a '播放抱抱'
   Press $a '动作册'
   Press $a '试播'
+  Fill $a '查找动作' '工作'
+  $null=Match-Control $a '小粉猩.*轮换 1/1'
+  $choice=Find-Widget $a '小粉猩在电脑前参与轮换'
+  $choice.GetCurrentPattern($tog).Toggle()
+  $null=Match-Control $a '小粉猩.*轮换 0/1'
+  Press $a '恢复小粉猩「工作」默认动作'
+  $null=Match-Control $a '小粉猩.*轮换 1/1'
+  Fill $a '查找动作' '洗澡'
+  $null=Match-Control $a '小粉猩暂无「洗澡」原片'
+  Fill $a '查找动作' ''
+  Write-Output 'PASS: status-only GIF, opt out, restore and missing status'
   Press $a '信箱'
   Press $a '邀请另一半'
   if($Inspect){Report-Window $a}

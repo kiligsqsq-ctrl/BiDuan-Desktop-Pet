@@ -8,9 +8,21 @@ from unittest.mock import patch
 
 from local_relay import Relay
 from main import Home, application
-from motion import ASSETS, CLIPS, PINK, POOL, original, poster, sequence
+from motion import (
+    ASSETS,
+    CLIPS,
+    MEDIA,
+    PINK,
+    POOL,
+    ROLE,
+    STATUS_CLIPS,
+    neutral,
+    original,
+    poster,
+    sequence,
+)
 from PySide6.QtCore import QEvent, QPoint, QSize, Qt
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QIcon, QMovie
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel, QSystemTrayIcon
 
@@ -162,6 +174,14 @@ class TestWindow(unittest.TestCase):
         self.wait(lambda: b.display() == "吃饭")
         self.assertEqual(b.desktop.actor, 1)
         self.assertIn(b.desktop.last, PINK["吃饭"])
+        a.choose_status("洗澡")
+        self.wait(lambda: b.display() == "洗澡")
+        self.assertFalse(b.desktop.player.key)
+        self.assertEqual(b.desktop.pix.cacheKey(), neutral(1).cacheKey())
+        self.assertNotIn("洗澡", b.follow_note.text() + b.status_btn.text())
+        a.choose_status("工作")
+        self.wait(lambda: b.desktop.player.key in PINK["工作"])
+        self.assertNotIn("工作", b.follow_note.text() + b.status_btn.text())
         self.tap(b.toggle)
         a.send("hug")
         self.wait(lambda: b.unread)
@@ -243,20 +263,31 @@ class TestWindow(unittest.TestCase):
             h.set_role(role)
             for name, keys in pools.items():
                 h.choose_status(name)
-                self.assertTrue(keys)
+                if not keys:
+                    self.assertEqual(role, 1)
+                    self.assertIn(name, ("洗澡", "上厕所"))
+                    self.assertFalse(d.last or d.player.key or d.idle.isActive())
+                    self.assertEqual(d.pix.cacheKey(), neutral(role).cacheKey())
+                    continue
                 self.assertEqual(d.player.repeat, -1)
                 self.assertTrue(d.player.timer.isActive())
                 first = d.last
                 self.assertIn(first, keys)
                 d.idle_moment()
                 self.assertEqual(d.last, first)
-                d.rotate_at = 0
-                d.idle_moment()
-                if len(keys) > 1:
-                    self.assertNotEqual(d.last, first)
-                else:
-                    self.assertEqual(d.player.key, first)
-                    self.assertTrue(d.player.timer.isActive())
+                for _ in range(2):
+                    seen = set()
+                    for _ in keys:
+                        previous = d.last
+                        self.assertEqual(d.last, d.player.key)
+                        self.assertTrue(d.player.timer.isActive())
+                        self.assertIn(d.last, keys)
+                        seen.add(d.last)
+                        d.rotate_at = 0
+                        d.idle_moment()
+                        if len(keys) > 1:
+                            self.assertNotEqual(d.last, previous)
+                    self.assertEqual(seen, set(keys))
             for seconds in (10, 30, 60, 300):
                 h.set_interval(seconds)
                 self.assertAlmostEqual(d.rotate_at - time.monotonic(), seconds, delta=1)
@@ -292,7 +323,8 @@ class TestWindow(unittest.TestCase):
         self.tap(h.casts[1])
         self.assertEqual(h.desktop.actor, 1)
         h.choose_status("洗澡")
-        self.assertEqual(h.desktop.last, "v1590")
+        self.assertFalse(h.desktop.last)
+        self.assertIn("暂无原片", h.status_btn.text())
         h.scale.setValue(64)
         self.assertEqual(h.desktop.width(), 64)
         h.scale.setValue(168)
@@ -348,6 +380,148 @@ class TestWindow(unittest.TestCase):
         h.set_category("拖动")
         self.assertIn("lift", h.keys)
         self.assertIn("pink-drag", h.keys)
+
+    def test_missing_status_stays_neutral_until_overridden(self):
+        h = self.h
+        d = h.desktop
+        h.library_key = "a13"
+        h.set_role(1)
+        h.wear_key()
+        for name in ("洗澡", "上厕所"):
+            h.choose_status("甜蜜")
+            self.assertIn(d.player.key, PINK["甜蜜"])
+            h.choose_status(name)
+            self.assertIn((name + "  ·  暂无原片", name), h.status_choices())
+            self.assertIn("暂无原片", h.status_btn.text())
+            self.assertTrue(
+                h.heading.geometry().right() < h.status_btn.geometry().left()
+            )
+            h.tick()
+            self.assertFalse(d.player.key or d.last or d.idle.isActive())
+            self.assertEqual(h.scenery.pix.cacheKey(), neutral(1).cacheKey())
+            h.preview("hug")
+            self.wait(lambda: not h.scenery.player.key and not d.player.key)
+            self.assertEqual(h.scenery.pix.cacheKey(), neutral(1).cacheKey())
+            self.assertEqual(d.pix.cacheKey(), neutral(1).cacheKey())
+            h.toggle_quiet()
+            h.hide_pet()
+            h.show_pet()
+            h.toggle_quiet()
+            self.assertFalse(d.player.key)
+            h.set_role(0)
+            self.assertIn(d.last, POOL[name])
+            h.set_role(1)
+            self.assertEqual(d.pix.cacheKey(), neutral(1).cacheKey())
+            h.library_key = "a13"
+            h.assign(name)
+            self.assertEqual(d.player.key, "a13")
+            self.assertIn("自定义", h.status_btn.text())
+            h.reset_override(name)
+            self.assertFalse(d.player.key or d.player.timer.isActive())
+            self.assertEqual(d.pix.cacheKey(), neutral(1).cacheKey())
+        h.choose_status("")
+        self.assertEqual(d.player.key, "a13")
+
+    def test_status_album_matches_selected_actor(self):
+        h = self.h
+        h.step(1)
+        for role, pools in enumerate((POOL, PINK)):
+            h.set_role(role)
+            for name, keys in pools.items():
+                h.set_category(name)
+                self.assertEqual(h.keys, keys)
+                self.assertIn(ROLE[role], h.found.text())
+                self.assertEqual(h.empty.isVisible(), not keys)
+                self.assertEqual(h.shuffle.isEnabled(), bool(keys))
+                h.term.setText(name)
+                self.assertEqual(h.keys, keys)
+        h.set_category("工作")
+        h.browse(h.keys[0])
+        self.assertIn(h.library_key, STATUS_CLIPS)
+        self.assertFalse(h.pick.isEnabled())
+        self.assertTrue(h.available(h.library_key))
+        self.assertEqual(h.desktop.player.key, h.library_key)
+        selected = h.selected
+        h.use_item()
+        self.assertEqual(h.selected, selected)
+        h.set_role(0)
+        self.assertEqual(h.keys, POOL["工作"])
+        h.term.setText("洗澡")
+        h.set_role(1)
+        self.assertFalse(h.keys)
+        self.assertIn("暂无", h.empty.text())
+        h.set_category("全部原片")
+        self.assertEqual(h.keys, list(CLIPS))
+
+    def test_rotation_choices_survive_restart_and_do_not_affect_other_roles(self):
+        h = self.h
+        h.choose_status("吃饭")
+        self.tap(h.edit_rotation)
+        self.assertEqual(h.rotation_name, "吃饭")
+        original_key = h.desktop.last
+        other = next(k for k in POOL["吃饭"] if k != original_key)
+        self.tap(h.rotation_checks[original_key])
+        self.assertEqual(h.desktop.player.key, other)
+        self.assertEqual(h.status_pool("吃饭"), [other])
+        self.assertIn("1/2", h.found.text())
+        h.set_role(1)
+        self.assertEqual(h.status_pool("吃饭"), PINK["吃饭"])
+        h.set_role(0)
+        self.assertFalse(h.rotation_checks[original_key].isChecked())
+        self.tap(h.rotation_checks[other])
+        self.assertFalse(h.status_pool("吃饭"))
+        self.assertFalse(h.desktop.player.key)
+        self.assertEqual(h.desktop.pix.cacheKey(), neutral(0).cacheKey())
+        self.assertIn("已停用", h.status_btn.text())
+        self.assertIn(("吃饭  ·  已停用", "吃饭"), h.status_choices())
+        self.stop(h)
+        h = self.make("a")
+        self.assertEqual(h.display(), "吃饭")
+        self.assertFalse(h.desktop.player.key)
+        self.tap(h.edit_rotation)
+        self.assertEqual(h.rotation_name, "吃饭")
+        self.assertTrue(h.restore_rotation.isVisible())
+        self.tap(h.restore_rotation)
+        self.assertEqual(h.status_pool("吃饭"), POOL["吃饭"])
+        self.assertIn(h.desktop.player.key, POOL["吃饭"])
+        self.assertFalse(h.restore_rotation.isVisible())
+        h.library_key = "flower"
+        h.assign("吃饭")
+        self.tap(h.rotation_checks[original_key])
+        self.assertEqual(h.desktop.player.key, "flower")
+        self.tap(h.restore_rotation)
+        self.assertIn(h.desktop.player.key, POOL["吃饭"])
+        self.assertEqual(h.status_pool("吃饭"), POOL["吃饭"])
+
+    def test_status_previews_stop_in_background(self):
+        h = self.h
+        h.set_role(1)
+        h.choose_status("工作")
+        self.tap(h.edit_rotation)
+        name = PINK["工作"][0]
+        movie = h.rotation_movies[name]
+        self.assertEqual(movie.state(), QMovie.Running)
+        before = movie.currentFrameNumber()
+        self.wait(lambda: movie.currentFrameNumber() != before)
+        h.fold()
+        self.assertEqual(movie.state(), QMovie.NotRunning)
+        self.assertTrue(h.desktop.player.timer.isActive())
+        h.show()
+        self.assertEqual(movie.state(), QMovie.Running)
+        h.step(0)
+        self.assertEqual(movie.state(), QMovie.NotRunning)
+        h.step(1)
+        h.toggle_quiet()
+        self.assertEqual(movie.state(), QMovie.NotRunning)
+        self.assertFalse(h.desktop.player.timer.isActive())
+        h.toggle_quiet()
+        self.assertEqual(movie.state(), QMovie.Running)
+        self.assertTrue(h.desktop.player.timer.isActive())
+        self.tap(h.rotation_checks[name])
+        self.assertEqual(h.desktop.pix.cacheKey(), neutral(1).cacheKey())
+        self.tap(h.rotation_checks[name])
+        self.assertEqual(h.desktop.player.key, name)
+        self.assertEqual(h.desktop.player.repeat, -1)
 
     def test_album_and_import(self):
         h = self.h
@@ -479,13 +653,14 @@ class TestWindow(unittest.TestCase):
     def test_frames(self):
         self.assertEqual(set(PINK), set(POOL))
         frames = 0
-        for key, data in CLIPS.items():
+        for key, data in MEDIA.items():
             with self.subTest(key=key):
                 self.assertFalse(poster(key).isNull())
                 seq = sequence(key)
                 self.assertEqual(len(seq), data["frames"])
                 self.assertTrue(all(ms > 0 and not p.isNull() for p, ms in seq))
-                frames += len(seq)
+                if key in CLIPS:
+                    frames += len(seq)
         self.assertEqual(frames, 9995)
 
     def test_folder_index_search_paging_and_favorites(self):

@@ -7,7 +7,7 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Event, Thread
 
-from motion import CLIPS, LABELS, check_local, poster, sequence
+from motion import LABELS, check_local, poster, sequence
 from PySide6.QtCore import QTimer
 
 MAX_FILES = 50000
@@ -108,6 +108,7 @@ class LocalMedia:
             self.filter_items()
         self.desktop.context = None
         self.desktop.rest()
+        self.update_rotation_controls()
         self.refresh()
         if self.scan_selected or warnings:
             if "limit" in warnings:
@@ -189,7 +190,7 @@ class LocalMedia:
         return self.local_files.get(key) or self.external.get(key)
 
     def title_for(self, key):
-        if key in CLIPS:
+        if key in LABELS:
             return LABELS[key]
         if key in self.local_titles:
             return self.local_titles[key]
@@ -198,7 +199,7 @@ class LocalMedia:
         return "本机文件不可用"
 
     def available(self, key):
-        if key in CLIPS:
+        if key in LABELS:
             return True
         path = self.media_path(key)
         return bool(key not in self.failed_media and path and path.is_file())

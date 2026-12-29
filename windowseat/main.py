@@ -36,7 +36,7 @@ from motion import (
 from nacl.exceptions import CryptoError
 from pairing import PairPage
 from preferences import Preferences
-from PySide6.QtCore import QLockFile, QPoint, QSize, QStandardPaths, Qt, QTimer
+from PySide6.QtCore import QEvent, QLockFile, QPoint, QSize, QStandardPaths, Qt, QTimer
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -73,6 +73,7 @@ class Home(QWidget, Album, Preferences, Mailbox, PairPage, LocalMedia):
             self.courier.pause(True)
         self.updater = Updater(self)
         self.who = self.v.get("role", 0)
+        self.skipped = self.v.get("skipped_status_clips", {})
         self.interval = self.v.get("interval", 60)
         self.quiet = self.v.get("quiet", False)
         self.unread = 0
@@ -167,9 +168,10 @@ class Home(QWidget, Album, Preferences, Mailbox, PairPage, LocalMedia):
         )
         self.tray_quiet = actions.addAction(icon("moon"), "安静陪伴", self.toggle_quiet)
         states = actions.addMenu(icon("clock"), "我的近况")
-        for key in [""] + list(POOL):
-            act = states.addAction(key or "结束近况")
+        for title, key in self.status_choices():
+            act = states.addAction(title)
             act.triggered.connect(lambda _=False, k=key: self.choose_status(k))
+        states.aboutToShow.connect(lambda: self.refresh_status_actions(states))
         actions.addSeparator()
         actions.addAction(icon("link"), "两个人", lambda: self.open_page(4))
         self.tray_update = actions.addAction(
@@ -292,6 +294,7 @@ class Home(QWidget, Album, Preferences, Mailbox, PairPage, LocalMedia):
         self.tabs.currentChanged.connect(self.update_tabs)
 
     def update_tabs(self, index):
+        self.sync_previews()
         for i, b in enumerate(self.nav):
             b.setChecked(i == index)
             b.setIcon(
@@ -333,6 +336,11 @@ class Home(QWidget, Album, Preferences, Mailbox, PairPage, LocalMedia):
         self.heading = label("", "title")
         row.addWidget(self.heading)
         row.addStretch()
+        self.edit_rotation = button(
+            "", self.edit_my_rotation, "shuffle", "mini", "调整我的近况动作"
+        )
+        self.edit_rotation.setFixedSize(32, 32)
+        row.addWidget(self.edit_rotation)
         self.status_btn = button(
             "", self.status_menu, "chevron-down", "field", "只设置自己主动分享的近况"
         )
@@ -391,11 +399,25 @@ class Home(QWidget, Album, Preferences, Mailbox, PairPage, LocalMedia):
         self.scan_timer.stop()
         self.copy_timer.stop()
 
+    def default_pools(self):
+        return PINK if self.who else POOL
+
+    def rotation_pool(self, name):
+        excluded = self.skipped.get(ROLE[self.who], {}).get(name, [])
+        return [k for k in self.default_pools()[name] if k not in excluded]
+
     def status_pool(self, key):
-        overrides = self.overrides()
-        if key in overrides:
-            return [overrides[key]]
-        return (PINK if self.who else POOL)[key]
+        custom = self.overrides().get(key)
+        return [custom] if custom else self.rotation_pool(key)
+
+    def status_note(self, name, overrides):
+        if name in overrides:
+            return "自定义"
+        if not self.default_pools()[name]:
+            return "暂无原片"
+        if not self.rotation_pool(name):
+            return "已停用"
+        return ""
 
     def display_actor(self):
         return self.who
@@ -415,9 +437,21 @@ class Home(QWidget, Album, Preferences, Mailbox, PairPage, LocalMedia):
             else ""
         )
 
+    def status_choices(self):
+        overrides = self.overrides()
+        choices = [("结束近况", "")]
+        for name in POOL:
+            note = self.status_note(name, overrides)
+            title = name + ("  ·  " + note if note else "")
+            choices.append((title, name))
+        return choices
+
+    def refresh_status_actions(self, menu):
+        for action, (title, _) in zip(menu.actions(), self.status_choices()):
+            action.setText(title)
+
     def status_menu(self):
-        choices = [("结束近况", "")] + [(name, name) for name in POOL]
-        action_menu(self.status_btn, choices, self.choose_status)
+        action_menu(self.status_btn, self.status_choices(), self.choose_status)
 
     def choose_status(self, key):
         self.local_status = key
@@ -441,14 +475,17 @@ class Home(QWidget, Album, Preferences, Mailbox, PairPage, LocalMedia):
         )
         if not key:
             msg = "近况已结束"
-        elif self.quiet:
-            msg += " · 安静陪伴已暂停动画"
         elif self.follow:
             msg += " · 桌面正跟随对方"
+        elif not self.status_pool(key):
+            note = self.status_note(key, self.overrides())
+            msg = f"{ROLE[self.who]} · {key}{note}，保持静止"
+            if sync:
+                msg += " · 分享 1 小时"
+        elif self.quiet:
+            msg += " · 安静陪伴已暂停动画"
         elif not self.desktop.isVisible():
             msg += " · 桌宠已隐藏"
-        elif not self.status_pool(key):
-            msg += " · 小粉猩缺少对应原片，保持待机"
         self.toast(msg)
 
     def choose(self, key):
@@ -605,10 +642,15 @@ class Home(QWidget, Album, Preferences, Mailbox, PairPage, LocalMedia):
             self.desktop.play(new["gesture"], once=True)
 
     def update_status(self):
-        self.status_btn.setText(
-            ("我的近况 · " + self.local_status if self.local_status else "选个近况")
-            + "  "
-        )
+        self.edit_rotation.setVisible(bool(self.local_status))
+        label = "我的近况 · " + self.local_status if self.local_status else "选个近况"
+        overrides = self.overrides()
+        if self.local_status:
+            note = self.status_note(self.local_status, overrides)
+            if note:
+                label += f"（{note}）"
+        self.status_btn.setText(label + "  ")
+        self.status_btn.setAccessibleName(label)
         if self.follow:
             msg = (
                 "对方已分享，桌面以动作呈现"
@@ -624,10 +666,14 @@ class Home(QWidget, Album, Preferences, Mailbox, PairPage, LocalMedia):
         else:
             left = max(1, int((self.local_until - time.time() + 59) / 60))
             msg = f"我的近况将在 {left} 分钟后结束"
-        if self.quiet:
+        status = self.display()
+        if status and status not in overrides and not self.rotation_pool(status):
+            note = self.status_note(status, overrides)
+            msg = f"{ROLE[self.who]} · {note}，保持静止"
+        elif self.quiet:
             msg = "安静陪伴已暂停自动播放"
-        elif self.who and self.display() and not self.status_pool(self.display()):
-            msg = "小粉猩还没有对应的原片，保持待机"
+        elif status in overrides:
+            msg = f"{ROLE[self.who]}正在使用自定义动作"
         self.follow_note.setText(msg)
         self.status_btn.setToolTip(msg)
 
@@ -709,6 +755,19 @@ class Home(QWidget, Album, Preferences, Mailbox, PairPage, LocalMedia):
         if not self.tray and not self.desktop.isVisible():
             self.show_pet()
         self.hide()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.sync_previews()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.sync_previews(hidden=True)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange:
+            self.sync_previews()
 
     def open_page(self, index=0):
         self.showNormal()

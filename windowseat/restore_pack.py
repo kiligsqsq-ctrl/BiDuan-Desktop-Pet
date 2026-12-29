@@ -29,25 +29,28 @@ def checked_data(path, clip):
 
 
 def restore(folder, destination=DEST):
-    if destination.is_symlink() or destination.is_junction():
-        raise ValueError("目标素材目录不能是链接")
-    source = folder / "_internal" / "pack"
-    clips = json.loads((destination / "catalog.json").read_text(encoding="utf-8"))[
-        "clips"
-    ]
+    catalog = json.loads((destination / "catalog.json").read_text(encoding="utf-8"))
     missing = []
-    for clip in clips:
-        key = clip["key"]
-        if not re.fullmatch(r"[a-zA-Z0-9_-]+", key):
-            raise ValueError("动作编号不正确")
-        dst = destination / (key + ".gif")
-        if dst.exists() or dst.is_symlink():
-            checked_data(dst, clip)
-        else:
-            checked_data(source / dst.name, clip)
-            missing.append((dst, clip))
-    for dst, clip in missing:
-        data = checked_data(source / dst.name, clip)
+    for field, name, target in (
+        ("clips", "pack", destination),
+        ("status_clips", "status", destination.parent / "status"),
+    ):
+        if target.is_symlink() or target.is_junction():
+            raise ValueError("目标素材目录不能是链接")
+        for clip in catalog[field]:
+            key = clip["key"]
+            if not re.fullmatch(r"[a-zA-Z0-9_-]+", key):
+                raise ValueError("动作编号不正确")
+            dst = target / (key + ".gif")
+            if dst.exists() or dst.is_symlink():
+                checked_data(dst, clip)
+            else:
+                src = folder / "_internal" / name / dst.name
+                checked_data(src, clip)
+                missing.append((src, dst, clip))
+    for src, dst, clip in missing:
+        data = checked_data(src, clip)
+        dst.parent.mkdir(exist_ok=True)
         with dst.open("xb") as stream:
             stream.write(data)
     return len(missing)

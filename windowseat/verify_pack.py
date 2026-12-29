@@ -1,6 +1,7 @@
 """Verify the bundled non-editable source GIF catalogue and exclude draft art."""
 
 import json
+import re
 import struct
 import sys
 from hashlib import sha256
@@ -43,33 +44,46 @@ def verify_windows_icon(executable):
     print(f"Verified Windows icon in {Path(executable).name}")
 
 
-def verify(pack, release):
-    data = json.loads((pack / "catalog.json").read_text(encoding="utf-8"))
+def verify_catalog(data):
     items = data["clips"]
     keys = {i["key"] for i in items}
-    assert len(items) == len(keys) == len({i["digest"] for i in items}) == 520
+    assert len(items) == len(keys) == 520
     assert sum(i["frames"] for i in items) == 9995
-    assert len({i["title"] for i in items}) == 520
-    assert len({i["search"].strip() for i in items}) == 520
-    assert all(i["search"] and i["frames"] >= 2 for i in items)
-    assert all(
-        set(pool) <= keys
-        for group in ("orange", "pink", "themes")
-        for pool in data[group].values()
-    )
-    assert set(data["orange"]) == set(data["pink"])
+    combined = items + data["status_clips"]
+    for field in ("key", "digest", "title", "search"):
+        assert len({i[field].strip() for i in combined}) == len(combined), field
+    assert all(i["search"] and i["frames"] >= 2 for i in combined)
+    assert all(re.fullmatch(r"[a-zA-Z0-9_-]+", i["key"]) for i in combined)
+    assert all(set(pool) <= keys for pool in data["themes"].values())
+    assert list(data["orange"]) == list(data["pink"])
     assert len(data["orange"]) == 11
+    assigned = set()
     for role, actor in (("orange", "小福猩"), ("pink", "小粉猩")):
-        allowed = {i["key"] for i in items if i["cast"] in (actor, "双人")}
-        assert all(
-            pool and set(pool) <= allowed and len(pool) == len(set(pool))
-            for pool in data[role].values()
-        )
-    assert len(list(pack.iterdir())) == len(items) + 1
-    for row in items:
-        f = pack / (row["key"] + ".gif")
-        if sha256(f.read_bytes()).hexdigest() != row["digest"]:
-            raise ValueError(f.name)
+        allowed = {i["key"] for i in combined if i["cast"] in (actor, "双人")}
+        seen = set()
+        for name, pool in data[role].items():
+            assert set(pool) <= allowed and not seen.intersection(pool), (actor, name)
+            assert len(set(pool)) == len(pool), (actor, name)
+            seen.update(pool)
+        assigned.update(seen)
+    assert assigned - keys == {i["key"] for i in data["status_clips"]}
+
+
+def verify(pack, release):
+    data = json.loads((pack / "catalog.json").read_text(encoding="utf-8"))
+    verify_catalog(data)
+    spec = json.loads(Path(__file__).with_name("sources.json").read_text("utf-8"))
+    for group in ("orange", "pink", "themes"):
+        assert data[group] == spec[group], f"Stale {group} in catalog.json"
+    for field, folder in (("clips", pack), ("status_clips", pack.parent / "status")):
+        assert [
+            (i["key"], i["title"], i["cast"], i["search"]) for i in data[field]
+        ] == [(k, t, c, Path(p).stem) for k, t, c, p in spec[field]], field
+        assert len(list(folder.iterdir())) == len(data[field]) + int(folder == pack)
+        for row in data[field]:
+            f = folder / (row["key"] + ".gif")
+            if sha256(f.read_bytes()).hexdigest() != row["digest"]:
+                raise ValueError(f.name)
     if release:
         base = pack.parent
         assert {a.name for a in (base / "art").iterdir()} == {
@@ -91,9 +105,11 @@ def verify(pack, release):
         )
     print(
         "verified",
-        len(items),
-        "original GIFs, total",
-        sum(i["frames"] for i in items),
+        len(data["clips"]),
+        "album and",
+        len(data["status_clips"]),
+        "status-only GIFs, total",
+        sum(i["frames"] for i in data["clips"] + data["status_clips"]),
         "frames",
     )
 

@@ -86,7 +86,9 @@ def tile(key, tone, fn, size=61, *, title="", path=None):
         item.setEnabled(False)
     item.setIconSize(QSize(size, size))
     item.setText(
-        item.fontMetrics().elidedText(name, Qt.ElideRight, 87).replace("&", "&&")
+        item.fontMetrics()
+        .elidedText(name, Qt.ElideRight, max(87, size + 27))
+        .replace("&", "&&")
     )
     item.setToolTip(name)
     item.setAccessibleName(name)

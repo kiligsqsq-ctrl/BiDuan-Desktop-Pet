@@ -17,6 +17,8 @@ QLabel#description { color: #74687b; font-size: 13px; }
 QLabel#tiny { font-size: 12px; color: #796e7e; }
 QLabel#confirmed { font-size: 13px; color: #246d64; }
 QLabel#alert { font-size: 13px; color: #96384e; }
+QCheckBox#inRotation { font-size: 12px; color: #605364; spacing: 5px; padding: 1px 0 6px; }
+QCheckBox#inRotation:checked { color: #226558; }
 QLabel#banner { color: #ffffff; font-size: 13px; padding: 8px 13px; border-radius: 6px; background: #42384c; }
 QFrame#rule { background:#eee7e7; border: none; }
 QPushButton, QToolButton {

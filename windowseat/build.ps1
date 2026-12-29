@@ -22,6 +22,7 @@ try {
     & $python -m PyInstaller --onedir --windowed --name BiDuanWindow --log-level WARN --noupx --icon "$root\assets\branding\biduan-window.ico" --version-file "$out\version_info.txt" `
         --specpath $out --distpath $dist --workpath $work `
         --add-data "$PSScriptRoot\pack;pack" --add-data "$PSScriptRoot\style.qss;." `
+        --add-data "$PSScriptRoot\status;status" `
         --add-data "$PSScriptRoot\guide.pdf;." --add-data "$PSScriptRoot\relay.txt;." `
         --add-data "$PSScriptRoot\art\window.png;art" --add-data "$root\assets\branding\biduan-window.ico;assets\branding" `
         --add-data "$PSScriptRoot\art\icons-more.json;art" --add-data "$root\assets\branding\icons.json;assets\branding" `

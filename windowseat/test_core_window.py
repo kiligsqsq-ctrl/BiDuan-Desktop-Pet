@@ -5,8 +5,29 @@ from pathlib import Path
 from unittest.mock import patch
 
 from bond import Link, relay_url
-from motion import CLIPS, POOL
+from motion import CLIPS, MANIFEST, PINK, POOL, STATUS_CLIPS
 from vault import Vault
+from verify_pack import verify_catalog
+
+
+class StatusCatalog(unittest.TestCase):
+    def test_only_reviewed_actions_are_rotated(self):
+        verify_catalog(MANIFEST)
+        for role, groups in enumerate((POOL, PINK)):
+            empty = {name for name, pool in groups.items() if not pool}
+            self.assertEqual(empty, {"洗澡", "上厕所"} if role else set())
+        self.assertEqual(PINK["工作"], ["s7002"])
+        self.assertEqual(PINK["无聊"], ["s2982"])
+        self.assertTrue({"a7166", "a1217", "a1206"}.isdisjoint(POOL["工作"]))
+        self.assertTrue({"a1482", "a13", "v6488"}.isdisjoint(PINK["吃饭"]))
+        self.assertTrue({"a1489", "a1486", "v3470"}.isdisjoint(POOL["吃饭"]))
+        self.assertNotIn("v10344", PINK["睡觉"])
+        self.assertNotIn("v7361", PINK["难过"])
+        self.assertNotIn("a60", POOL["难过"])
+        self.assertNotIn("v6677", PINK["开心"])
+        self.assertNotIn("v1045", PINK["生气"])
+        self.assertNotIn("v10573", POOL["甜蜜"])
+        self.assertTrue(set(STATUS_CLIPS).isdisjoint(CLIPS))
 
 
 class Core(unittest.TestCase):

@@ -8,19 +8,22 @@ from hashlib import sha256
 from pathlib import Path
 
 from PIL import Image
+from verify_pack import verify_catalog
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "pack"
+STATUS = HERE / "status"
 
 
 def prepare(root):
     spec = json.loads((HERE / "sources.json").read_text(encoding="utf-8"))
     OUT.mkdir(exist_ok=True)
+    STATUS.mkdir(exist_ok=True)
 
-    def audit(row):
+    def audit(row, folder=OUT):
         key, title, cast, name = row
         src = root / name
-        dst = OUT / (key + ".gif")
+        dst = folder / (key + ".gif")
         if not src.is_file() or root not in src.resolve().parents:
             raise ValueError(name)
         digest = sha256(src.read_bytes()).hexdigest()
@@ -50,28 +53,24 @@ def prepare(root):
 
     with ThreadPoolExecutor(max_workers=5) as pool:
         clips = list(pool.map(audit, spec["clips"]))
-    keys = {c["key"] for c in clips}
-    assert len(clips) == len(keys) == len({c["digest"] for c in clips}) == 520
-    assert all(pool for role in ("orange", "pink") for pool in spec[role].values())
-    assert all(
-        set(v) <= keys
-        for role in ("orange", "pink", "themes")
-        for v in spec[role].values()
-    )
-    assert len(list(OUT.glob("*.gif"))) == len(keys)
+    status = [audit(row, STATUS) for row in spec["status_clips"]]
+    catalog = {**spec, "clips": clips, "status_clips": status}
+    verify_catalog(catalog)
+    assert len(list(OUT.glob("*.gif"))) == len(clips)
+    assert len(list(STATUS.glob("*.gif"))) == len(status)
     (OUT / "catalog.json").write_text(
-        json.dumps({**spec, "clips": clips}, ensure_ascii=False, indent=2),
+        json.dumps(catalog, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
     print(
         "verified",
-        len(keys),
-        "files",
-        len({x["digest"] for x in clips}),
-        "distinct",
-        sum(x["frames"] for x in clips),
+        len(clips),
+        "album and",
+        len(status),
+        "status-only GIFs, total",
+        sum(x["frames"] for x in clips + status),
         "frames",
-        sum(x["size"] for x in clips),
+        sum(x["size"] for x in clips + status),
         "bytes",
     )
 

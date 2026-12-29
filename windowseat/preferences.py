@@ -8,7 +8,7 @@ from pathlib import Path
 
 from app_version import VERSION
 from controls import action_menu, button, label, rule, strip
-from motion import IDLE, ROLE, ROOT, ROSE, icon, poster
+from motion import IDLE, POOL, ROLE, ROOT, ROSE, icon, poster
 from PySide6.QtCore import QSize, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import QCheckBox, QProgressBar, QSlider
@@ -266,8 +266,12 @@ class Preferences:
             self.name.setText(ROLE[role])
         self.who = role
         self.store("role", role)
+        self.scenery.player.stop()
         self.desktop.rest()
         self.show_pet()
+        self.scenery.rest()
+        if self.folder in POOL or self.term.text().strip():
+            self.filter_items()
         if not self.quiet and not self.display() and not self.idle_key():
             self.desktop.play("wave" if role else "hello")
 
@@ -284,11 +288,12 @@ class Preferences:
         action_menu(self.reset_btn, names, self.reset_override)
 
     def reset_override(self, status):
-        assignments = self.overrides()
+        assignments = self.v.get("assign:" + str(self.who), {})
         assignments.pop(status, None)
         self.store("assign:" + str(self.who), assignments)
         self.desktop.context = None
         self.desktop.rest()
+        self.update_rotation_controls()
         self.refresh()
 
     def set_interval(self, value):
@@ -314,6 +319,7 @@ class Preferences:
     def toggle_quiet(self):
         self.quiet = not self.quiet
         self.store("quiet", self.quiet)
+        self.sync_previews()
         self.desktop.rest()
         self.refresh()
         self.toast("已安静收信" if self.quiet else "已恢复陪伴")

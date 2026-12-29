@@ -52,7 +52,10 @@ def icon(key, color=INK):
 
 
 CLIPS = {v["key"]: v for v in MANIFEST["clips"]}
-LABELS = {k: v["title"] for k, v in CLIPS.items()}
+# Only the original album IDs can be sent to older versions.
+STATUS_CLIPS = {v["key"]: v for v in MANIFEST["status_clips"]}
+MEDIA = CLIPS | STATUS_CLIPS
+LABELS = {k: v["title"] for k, v in MEDIA.items()}
 DUOS = [k for k, v in CLIPS.items() if v["cast"] == "双人"]
 PINK_SET = [k for k, v in CLIPS.items() if v["cast"] == "小粉猩"]
 ORANGE = [k for k, v in CLIPS.items() if v["cast"] == "小福猩"]
@@ -66,6 +69,8 @@ THEMES = MANIFEST["themes"]
 def original(key):
     if key in CLIPS:
         return PACK / (key + ".gif")
+    if key in STATUS_CLIPS:
+        return ROOT / "status" / (key + ".gif")
     raise ValueError("没有找到这个动作")
 
 
@@ -94,12 +99,17 @@ def check_local(path):
 
 
 @lru_cache(maxsize=280)
-def poster(key, edge=176, path=None):
+def poster(key, edge=176, path=None, *, first=False):
     q = check_local(path) if path is not None else QImageReader(str(original(key)))
     if max(q.size().width(), q.size().height()) > edge:
         q.setScaledSize(q.size().scaled(edge, edge, Qt.KeepAspectRatio))
     take = {
         "wave": 15,
+        "a2": 9,
+        "a1430": 5,
+        "a119": 4,
+        "v1037": 11,
+        "a6599": 10,
         "hug": 8,
         "pink-drag": 5,
         "a10": 9,
@@ -133,12 +143,17 @@ def poster(key, edge=176, path=None):
         "a4025": 6,
         "a2422": 23,
     }.get(key, 0)
-    for _ in range(min(take, q.imageCount() - 1)):
+    for _ in range(0 if first else min(take, q.imageCount() - 1)):
         q.read()
     pic = QPixmap.fromImage(q.read())
     if pic.isNull():
         raise ValueError("无法加载动作")
     return pic
+
+
+def neutral(actor):
+    # Just the unposed first frame, before the expression changes.
+    return poster("a2" if actor else "idle", first=True)
 
 
 @lru_cache(maxsize=4)
@@ -229,19 +244,20 @@ class WindowView(QWidget):
 
     def rest(self):
         desktop = self.window().desktop
-        if (
-            self.isVisible()
-            and desktop.isVisible()
-            and desktop.status
-            and desktop.last
-            and not desktop.owner.quiet
-            and desktop.player.key == desktop.last
+        if not desktop.status:
+            self.set_frame(poster(self.current, 400))
+        elif (
+            desktop.last and desktop.isVisible() and desktop.last == desktop.player.key
         ):
             self.set_frame(desktop.pix)
+        elif desktop.pool:
+            self.set_frame(desktop.still(desktop.last or desktop.pool[0]))
         else:
-            self.set_frame(poster(self.current, 400))
+            self.set_frame(neutral(desktop.actor))
 
     def set_frame(self, pix):
+        if hasattr(self, "pix") and self.pix.cacheKey() == pix.cacheKey():
+            return
         self.pix = pix
         self.update()
 
@@ -252,12 +268,12 @@ class WindowView(QWidget):
         p.drawPixmap(QRectF(0, 0, w, h), self.image, QRectF(self.image.rect()))
         width = min(h * 0.77, w * 0.385)
         desktop = self.window().desktop
-        key = (
-            self.player.key
-            or (desktop.last if not desktop.owner.quiet and desktop.isVisible() else "")
-            or self.current
+        key = self.player.key or (
+            desktop.last or next(iter(desktop.pool), "")
+            if desktop.status
+            else self.current
         )
-        if key not in DUOS:
+        if MEDIA.get(key, {}).get("cast") != "双人":
             width *= 0.84
         p.setPen(Qt.NoPen)
         for i in range(7):
